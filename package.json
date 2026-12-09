@@ -1,0 +1,18 @@
+{
+  "name": "jps-erp",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@jps/api",
+    "dev:web": "npm run dev --workspace=@jps/web",
+    "build": "npm run build --workspace=@jps/shared && npm run build --workspace=@jps/api && npm run build --workspace=@jps/web",
+    "test": "npm test --workspace=@jps/shared && npm test --workspace=@jps/api",
+    "db:generate": "npm run db:generate --workspace=@jps/api",
+    "db:migrate": "npm run db:migrate --workspace=@jps/api",
+    "db:seed": "npm run db:seed --workspace=@jps/api"
+  }
+}

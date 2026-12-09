@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #po-printable-sheet,
+  #po-printable-sheet * {
+    visibility: visible;
+  }
+  #po-printable-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 16px;
+    background: white;
+    box-shadow: none !important;
+  }
+}

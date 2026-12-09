@@ -1,0 +1,327 @@
+export type CategoryGroup = 'RM' | 'WIP' | 'FG';
+
+export interface AttributeFieldDef {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select';
+  required?: boolean;
+  options?: string[];
+  placeholder?: string;
+  isRateField?: boolean;
+}
+
+export interface CategoryDefinition {
+  keyNumber: number;
+  code: string;
+  name: string;
+  group: CategoryGroup;
+  stockShortCodes: string[];
+  baseUom: string;
+  secondaryUom?: string;
+  fields: AttributeFieldDef[];
+}
+
+export const KEY_CATEGORIES: CategoryDefinition[] = [
+  {
+    keyNumber: 1,
+    code: 'PLASTIC_FILM',
+    name: 'Plastic Film',
+    group: 'RM',
+    stockShortCodes: ['UNPRINTED BOPP', 'FILM PATTI'],
+    baseUom: 'KG',
+    secondaryUom: 'ROLL',
+    fields: [
+      { key: 'filmType', label: 'Film Type', type: 'select', required: true, options: ['PET', 'MATT BOPP', 'GLOSSY BOPP', 'METAL BOPP', 'WINDOW BOPP', 'HOLOGRAPH'] },
+      { key: 'sizeMm', label: 'Size (mm)', type: 'number', required: true, placeholder: '670' },
+      { key: 'micron', label: 'Micron', type: 'number', placeholder: '18' },
+      { key: 'gsm', label: 'GSM', type: 'number', placeholder: '16.5' },
+      { key: 'gmsPerMtr', label: 'Gms / Mtr', type: 'number', placeholder: '11.05' },
+    ],
+  },
+  {
+    keyNumber: 2,
+    code: 'INK',
+    name: 'Ink',
+    group: 'RM',
+    stockShortCodes: ['INK', 'MIX INK'],
+    baseUom: 'KG',
+    secondaryUom: 'NOS',
+    fields: [
+      { key: 'inkType', label: 'Ink Type', type: 'select', required: true, options: ['ARSR', 'NON ARSR', 'EXTRULAM', 'MEDIUM', 'HARDNER', 'ADDITIVE'] },
+      { key: 'colour', label: 'Colour', type: 'text', required: true, placeholder: 'HS WHITE' },
+      { key: 'code', label: 'Item / Maker Code', type: 'text', placeholder: 'XGL-0365 / OP MAX 31' },
+      { key: 'manufacturer', label: 'MFD By (Company)', type: 'select', options: ['SAKATA', 'TOYO', 'UFLEX', 'HTI', 'OTHER'] },
+      { key: 'solids', label: 'Solids %', type: 'number' },
+      { key: 'drumWtKg', label: 'Standard Drum Wt (Kg)', type: 'number', placeholder: '20' },
+      { key: 'presentPrice', label: 'Present Price (₹/Kg)', type: 'number', isRateField: true },
+    ],
+  },
+  {
+    keyNumber: 3,
+    code: 'SOLVENT',
+    name: 'Solvent',
+    group: 'RM',
+    stockShortCodes: ['SOLVENT'],
+    baseUom: 'KG',
+    secondaryUom: 'DRUM',
+    fields: [
+      { key: 'chemicalName', label: 'Solvent Name', type: 'text', required: true, placeholder: 'ETHYL ACETATE' },
+      { key: 'grade', label: 'Purity / Grade', type: 'text', placeholder: 'Commercial' },
+    ],
+  },
+  {
+    keyNumber: 4,
+    code: 'PLASTIC_GRANULES',
+    name: 'Plastic Granules',
+    group: 'RM',
+    stockShortCodes: ['MB', 'HDPE', 'PP', 'PPLD', 'LLDPE', 'LDPE', 'CMB', 'REPROCESS'],
+    baseUom: 'KG',
+    secondaryUom: 'BAG',
+    fields: [
+      { key: 'polymer', label: 'Polymer / Brand', type: 'select', required: true, options: ['HDPE', 'PP', 'LDPE', 'LLDPE', 'PPLD', 'MB', 'CMB', 'ALOK', 'BD PLASTO', 'CALCO', 'REPROCESS'] },
+      { key: 'grade', label: 'Grade / Compound', type: 'text', required: true, placeholder: 'E52009 / H030SG' },
+      { key: 'bagWtKg', label: 'Bag Weight (Kg)', type: 'number', placeholder: '25' },
+    ],
+  },
+  {
+    keyNumber: 5,
+    code: 'THREAD',
+    name: 'Thread',
+    group: 'RM',
+    stockShortCodes: ['YARN'],
+    baseUom: 'KG',
+    secondaryUom: 'CONE',
+    fields: [
+      { key: 'colour', label: 'Colour', type: 'text', required: true, placeholder: 'White' },
+      { key: 'denier', label: 'Denier / Ply', type: 'text', placeholder: '840D' },
+    ],
+  },
+  {
+    keyNumber: 6,
+    code: 'NIVAD',
+    name: 'Nivad',
+    group: 'RM',
+    stockShortCodes: ['NIWAR'],
+    baseUom: 'KG',
+    secondaryUom: 'ROLL',
+    fields: [
+      { key: 'widthMm', label: 'Width (mm)', type: 'number', required: true },
+      { key: 'colour', label: 'Colour', type: 'text', required: true },
+    ],
+  },
+  {
+    keyNumber: 7,
+    code: 'LINER',
+    name: 'Liner',
+    group: 'RM',
+    stockShortCodes: ['LINER'],
+    baseUom: 'KG',
+    secondaryUom: 'PCS',
+    fields: [
+      { key: 'partyName', label: 'Party Name', type: 'text', required: true, placeholder: 'ADANI' },
+      { key: 'size', label: 'Size (W x L + Flap)', type: 'text', required: true, placeholder: '15" X (22.5" + 2.5")' },
+      { key: 'material', label: 'Material', type: 'select', options: ['LD', 'HM', 'LLDPE'], required: true },
+      { key: 'weightGms', label: 'Weight (Gms)', type: 'number', required: true },
+    ],
+  },
+  {
+    keyNumber: 8,
+    code: 'PAPER',
+    name: 'Paper',
+    group: 'RM',
+    stockShortCodes: ['PAPER UNLAM', 'PAPER PATTI'],
+    baseUom: 'KG',
+    secondaryUom: 'REEL',
+    fields: [
+      { key: 'sizeInch', label: 'Size (Inch)', type: 'number', required: true, placeholder: '45' },
+      { key: 'gauge', label: 'Gauge / GSM', type: 'number', required: true, placeholder: '100' },
+      { key: 'colour', label: 'Colour', type: 'select', required: true, options: ['Brown', 'White'] },
+    ],
+  },
+  {
+    keyNumber: 9,
+    code: 'TAPES_STRIPS',
+    name: 'Tapes / Strips',
+    group: 'WIP',
+    stockShortCodes: ['TAPE'],
+    baseUom: 'KG',
+    secondaryUom: 'BOBBIN',
+    fields: [
+      { key: 'polymer', label: 'Polymer', type: 'select', required: true, options: ['PP', 'HD'] },
+      { key: 'denier', label: 'Denier', type: 'number', required: true },
+      { key: 'colour', label: 'Colour', type: 'text', required: true },
+    ],
+  },
+  {
+    keyNumber: 10,
+    code: 'LAMINATED_FABRIC_PARTY_KP',
+    name: 'Laminated Fabric With Party Kraft Paper',
+    group: 'FG',
+    stockShortCodes: ['PAPER FABRIC'],
+    baseUom: 'KG',
+    secondaryUom: 'ROLL',
+    fields: [
+      { key: 'partyName', label: 'Party Name', type: 'text', required: true },
+      { key: 'fabricSpec', label: 'Fabric Spec', type: 'text', required: true },
+      { key: 'paperSpec', label: 'Kraft Paper Spec', type: 'text', required: true },
+    ],
+  },
+  {
+    keyNumber: 11,
+    code: 'LAMINATION_ON_KP',
+    name: 'Lamination On Kraft Paper',
+    group: 'FG',
+    stockShortCodes: ['PAPER FABRIC'],
+    baseUom: 'KG',
+    secondaryUom: 'ROLL',
+    fields: [
+      { key: 'paperSizeInch', label: 'Paper Size (Inch)', type: 'number', required: true },
+      { key: 'coatingGsm', label: 'Coating GSM', type: 'number', required: true },
+    ],
+  },
+  {
+    keyNumber: 12,
+    code: 'WASTAGE',
+    name: 'Wastage',
+    group: 'FG',
+    stockShortCodes: ['FILM WASTAGE', 'WASTAGE', 'PAPER WASTAGE', 'PAPER CUTTING'],
+    baseUom: 'KG',
+    fields: [
+      { key: 'wastageType', label: 'Wastage Type', type: 'select', required: true, options: ['FILM WASTAGE', 'FABRIC WASTAGE', 'PAPER WASTAGE', 'PAPER CUTTING'] },
+      { key: 'reprocessable', label: 'Reprocessable', type: 'select', options: ['YES', 'NO'] },
+    ],
+  },
+  {
+    keyNumber: 13,
+    code: 'UNLAM_FABRIC',
+    name: 'Unlam Fabric',
+    group: 'WIP',
+    stockShortCodes: ['CUF'],
+    baseUom: 'KG',
+    secondaryUom: 'MTR',
+    fields: [
+      { key: 'widthInch', label: 'Width (Inch)', type: 'number', required: true, placeholder: '18.8' },
+      { key: 'polymer', label: 'Polymer', type: 'select', required: true, options: ['PP', 'HD'] },
+      { key: 'denierWeight', label: 'Mesh / Weight', type: 'number', required: true, placeholder: '3.15' },
+      { key: 'styleColor', label: 'Style / Colour', type: 'text', required: true, placeholder: 'WHITE' },
+      { key: 'form', label: 'Form', type: 'select', required: true, options: ['TUBE', 'FLAT'] },
+    ],
+  },
+  {
+    keyNumber: 14,
+    code: 'UNLAM_FABRIC_PURCHASE',
+    name: 'Unlam Fabric (Purchase)',
+    group: 'WIP',
+    stockShortCodes: ['CUF'],
+    baseUom: 'KG',
+    secondaryUom: 'MTR',
+    fields: [
+      { key: 'widthInch', label: 'Width (Inch)', type: 'number', required: true },
+      { key: 'polymer', label: 'Polymer', type: 'select', required: true, options: ['PP', 'HD'] },
+      { key: 'denierWeight', label: 'Mesh / Weight', type: 'number', required: true },
+      { key: 'styleColor', label: 'Style / Colour', type: 'text', required: true },
+      { key: 'form', label: 'Form', type: 'select', required: true, options: ['TUBE', 'FLAT'] },
+    ],
+  },
+  {
+    keyNumber: 15,
+    code: 'LAM_FABRIC',
+    name: 'Lam Fabric',
+    group: 'WIP',
+    stockShortCodes: ['CLF'],
+    baseUom: 'KG',
+    secondaryUom: 'MTR',
+    fields: [
+      { key: 'widthInch', label: 'Width (Inch)', type: 'number', required: true },
+      { key: 'polymer', label: 'Polymer', type: 'select', required: true, options: ['PP', 'HD'] },
+      { key: 'coatingGsm', label: 'Coating GSM', type: 'number', required: true },
+      { key: 'colour', label: 'Colour', type: 'text', required: true },
+    ],
+  },
+  {
+    keyNumber: 16,
+    code: 'FILM_LAM_FABRIC',
+    name: 'Film Lam Fabric',
+    group: 'WIP',
+    stockShortCodes: ['FOLM FABRIC', 'FILM KAKU JI', 'FILM VIPIN JI', 'REJECTED BOPP'],
+    baseUom: 'KG',
+    secondaryUom: 'MTR',
+    fields: [
+      { key: 'filmType', label: 'Film Type', type: 'select', required: true, options: ['MATT BOPP', 'GLOSSY BOPP', 'METAL BOPP', 'PET'] },
+      { key: 'widthInch', label: 'Width (Inch)', type: 'number', required: true },
+      { key: 'jobName', label: 'Job / Brand Name', type: 'text', required: true },
+    ],
+  },
+  {
+    keyNumber: 17,
+    code: 'PAPER_LAM_FABRIC',
+    name: 'Paper Lam Fabric',
+    group: 'WIP',
+    stockShortCodes: ['PAPER FABRIC'],
+    baseUom: 'KG',
+    secondaryUom: 'MTR',
+    fields: [
+      { key: 'paperColour', label: 'Paper Colour', type: 'select', required: true, options: ['Brown', 'White'] },
+      { key: 'widthInch', label: 'Width (Inch)', type: 'number', required: true },
+      { key: 'paperGauge', label: 'Paper Gauge', type: 'number', required: true },
+    ],
+  },
+  {
+    keyNumber: 18,
+    code: 'UNLAM_BAGS',
+    name: 'Unlam Bags',
+    group: 'FG',
+    stockShortCodes: ['CUB'],
+    baseUom: 'PCS',
+    secondaryUom: 'KG',
+    fields: [
+      { key: 'bagSize', label: 'Bag Size (W x L)', type: 'text', required: true, placeholder: '20" x 34"' },
+      { key: 'bagWeightGms', label: 'Bag Weight (Gms)', type: 'number', required: true },
+      { key: 'defineCode', label: 'DEFINE SKU Code', type: 'text', placeholder: 'BN-PWU-TSS' },
+    ],
+  },
+  {
+    keyNumber: 19,
+    code: 'LAM_BAGS',
+    name: 'Lam Bags',
+    group: 'FG',
+    stockShortCodes: ['CLB'],
+    baseUom: 'PCS',
+    secondaryUom: 'KG',
+    fields: [
+      { key: 'bagSize', label: 'Bag Size (W x L)', type: 'text', required: true },
+      { key: 'bagWeightGms', label: 'Bag Weight (Gms)', type: 'number', required: true },
+      { key: 'defineCode', label: 'DEFINE SKU Code', type: 'text', placeholder: 'BN-PWL-TSS' },
+    ],
+  },
+  {
+    keyNumber: 20,
+    code: 'FILM_BAGS',
+    name: 'Film Bags',
+    group: 'FG',
+    stockShortCodes: ['FILM BAGS', 'POUCH'],
+    baseUom: 'PCS',
+    secondaryUom: 'KG',
+    fields: [
+      { key: 'bagSize', label: 'Bag / Pouch Size', type: 'text', required: true },
+      { key: 'bagWeightGms', label: 'Bag Weight (Gms)', type: 'number', required: true },
+      { key: 'defineCode', label: 'DEFINE SKU Code', type: 'text', placeholder: 'BF-PWL-TSS' },
+    ],
+  },
+  {
+    keyNumber: 21,
+    code: 'KP_LAM_BAGS',
+    name: 'Kraft Paper Lam Bags',
+    group: 'FG',
+    stockShortCodes: ['PAPER BAGS'],
+    baseUom: 'PCS',
+    secondaryUom: 'KG',
+    fields: [
+      { key: 'bagSize', label: 'Bag Size', type: 'text', required: true },
+      { key: 'bagWeightGms', label: 'Bag Weight (Gms)', type: 'number', required: true },
+      { key: 'defineCode', label: 'DEFINE SKU Code', type: 'text', placeholder: 'BB-PWL-PSS' },
+    ],
+  },
+];
+
+export const CATEGORY_BY_CODE = new Map(KEY_CATEGORIES.map((c) => [c.code, c]));

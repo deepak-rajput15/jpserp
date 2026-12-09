@@ -1,0 +1,356 @@
+import type { FastifyInstance } from 'fastify';
+import {
+  CATEGORY_BY_CODE,
+  KEY_CATEGORIES,
+  buildDefineSku,
+  buildUnlamFabricSku,
+  createItemSchema,
+  parseUnlamFabricSpec,
+  updateItemSchema,
+} from '@jps/shared';
+import { prisma } from '../lib/prisma.js';
+import { recordAuditLog } from '../lib/audit.js';
+import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+
+export async function masterRoutes(app: FastifyInstance) {
+  // All 21 KEY categories with live item counts & opening net kg
+  app.get('/api/v1/categories', { preHandler: [app.authenticate] }, async (_request, reply) => {
+    const dbCategories = await prisma.category.findMany({
+      orderBy: { keyNumber: 'asc' },
+      include: {
+        items: {
+          where: { isActive: true },
+          select: {
+            id: true,
+            openingStock: { select: { netKg: true, mtr: true } },
+          },
+        },
+      },
+    });
+
+    const enriched = dbCategories.map((cat) => {
+      const def = CATEGORY_BY_CODE.get(cat.code);
+      const totalNetKg = cat.items.reduce(
+        (acc, it) => acc + Number(it.openingStock?.netKg ?? 0),
+        0
+      );
+      const totalMtr = cat.items.reduce(
+        (acc, it) => acc + Number(it.openingStock?.mtr ?? 0),
+        0
+      );
+      return {
+        id: cat.id,
+        keyNumber: cat.keyNumber,
+        code: cat.code,
+        name: cat.name,
+        group: cat.group,
+        stockShortCodes: cat.stockShortCodes,
+        baseUom: cat.baseUom,
+        secondaryUom: cat.secondaryUom,
+        itemCount: cat.items.length,
+        totalNetKg: Number(totalNetKg.toFixed(3)),
+        totalMtr: Number(totalMtr.toFixed(2)),
+        fields: def?.fields ?? [],
+      };
+    });
+
+    return reply.send({ categories: enriched, definitionsCount: KEY_CATEGORIES.length });
+  });
+
+  // List / Search Master Items (with automatic rate masking for Tier 3 / non-rate Tier 2)
+  app.get(
+    '/api/v1/items',
+    { preHandler: [app.authenticate, requirePermission('MASTER_READ')] },
+    async (request, reply) => {
+      const query = request.query as {
+        categoryCode?: string;
+        group?: 'RM' | 'WIP' | 'FG';
+        q?: string;
+        limit?: string;
+      };
+
+      const limit = Math.min(Number(query.limit ?? 200) || 200, 500);
+      const q = query.q?.trim();
+
+      const items = await prisma.item.findMany({
+        where: {
+          isActive: true,
+          ...(query.categoryCode ? { category: { code: query.categoryCode } } : {}),
+          ...(query.group ? { category: { group: query.group } } : {}),
+          ...(q
+            ? {
+                OR: [
+                  { displayName: { contains: q, mode: 'insensitive' } },
+                  { skuCode: { contains: q, mode: 'insensitive' } },
+                  { aliases: { has: q.toUpperCase() } },
+                ],
+              }
+            : {}),
+        },
+        include: {
+          category: { select: { code: true, name: true, group: true, keyNumber: true } },
+          openingStock: true,
+        },
+        orderBy: [{ category: { keyNumber: 'asc' } }, { displayName: 'asc' }],
+        take: limit,
+      });
+
+      return replyWithRateMask(reply, request.user, { items });
+    }
+  );
+
+  // Create Master Item (Tier 1 & Tier 2)
+  app.post(
+    '/api/v1/items',
+    { preHandler: [app.authenticate, requirePermission('MASTER_CREATE')] },
+    async (request, reply) => {
+      const parsed = createItemSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+      const d = parsed.data;
+
+      const category = await prisma.category.findUnique({ where: { code: d.categoryCode } });
+      if (!category) {
+        return reply.status(400).send({ error: `Unknown categoryCode: ${d.categoryCode}` });
+      }
+
+      // Auto-generate SKU if omitted
+      let skuCode = d.skuCode;
+      if (!skuCode) {
+        if (d.categoryCode === 'UNLAM_FABRIC' || d.categoryCode === 'UNLAM_FABRIC_PURCHASE') {
+          const parsedSpec = parseUnlamFabricSpec(d.displayName);
+          if (parsedSpec) {
+            skuCode = buildUnlamFabricSku(parsedSpec);
+          }
+        }
+        if (!skuCode) {
+          const prefix = d.categoryCode.slice(0, 4);
+          const slug = d.displayName
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')
+            .slice(0, 32);
+          skuCode = `${prefix}-${slug}-${Date.now().toString().slice(-4)}`;
+        }
+      }
+
+      const existing = await prisma.item.findUnique({ where: { skuCode } });
+      if (existing) {
+        return reply.status(409).send({ error: `SKU already exists: ${skuCode}` });
+      }
+
+      const created = await prisma.$transaction(async (tx) => {
+        const item = await tx.item.create({
+          data: {
+            categoryId: category.id,
+            skuCode,
+            displayName: d.displayName,
+            baseUom: d.baseUom,
+            secondaryUom: d.secondaryUom ?? null,
+            minStockAlert: d.minStockAlert,
+            attributes: d.attributes as object,
+            createdById: request.user.userId,
+          },
+          include: { category: true },
+        });
+
+        if (d.openingStock) {
+          const os = d.openingStock;
+          const computedNet =
+            os.netKg > 0 ? os.netKg : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
+          await tx.openingStock.create({
+            data: {
+              itemId: item.id,
+              grossKg: os.grossKg,
+              coreKg: os.coreKg,
+              netKg: computedNet,
+              mtr: os.mtr,
+              nosRolls: os.nosRolls,
+              source: 'MANUAL',
+            },
+          });
+
+          if (computedNet > 0) {
+            const unit = await tx.stockUnit.create({
+              data: {
+                rollNo: `OP-${item.skuCode}`.slice(0, 75),
+                itemId: item.id,
+                companyName: 'OPENING BALANCE',
+                grossKg: os.grossKg,
+                coreKg: os.coreKg,
+                initialNetKg: computedNet,
+                remainingNetKg: computedNet,
+                initialMtr: os.mtr,
+                remainingMtr: os.mtr,
+                initialNos: os.nosRolls > 0 ? os.nosRolls : 1,
+                remainingNos: os.nosRolls > 0 ? os.nosRolls : 1,
+                status: 'IN_STOCK',
+                isOpening: true,
+              },
+            });
+            await tx.stockLedger.create({
+              data: {
+                movementType: 'OPENING',
+                itemId: item.id,
+                stockUnitId: unit.id,
+                grossKg: os.grossKg,
+                coreKg: os.coreKg,
+                deltaNetKg: computedNet,
+                closingNetKg: computedNet,
+                deltaMtr: os.mtr,
+                closingMtr: os.mtr,
+                deltaNos: os.nosRolls > 0 ? os.nosRolls : 1,
+                closingNos: os.nosRolls > 0 ? os.nosRolls : 1,
+                remarks: 'Manual Opening Stock',
+                createdById: request.user.userId,
+              },
+            });
+          }
+        }
+
+        return tx.item.findUnique({
+          where: { id: item.id },
+          include: { category: true, openingStock: true },
+        });
+      });
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'ITEM_CREATE',
+        entityType: 'ITEM',
+        entityId: created!.id,
+        after: { skuCode: created!.skuCode, category: d.categoryCode },
+      });
+
+      return reply.status(201).send({ item: created });
+    }
+  );
+
+  // Update Master Item (Tier 1 & Tier 2)
+  app.patch(
+    '/api/v1/items/:id',
+    { preHandler: [app.authenticate, requirePermission('MASTER_EDIT')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = updateItemSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+
+      const before = await prisma.item.findUnique({ where: { id }, include: { openingStock: true } });
+      if (!before) {
+        return reply.status(404).send({ error: 'Item not found' });
+      }
+
+      const d = parsed.data;
+      if (d.openingStock && before.openingStock?.lockedAt && request.user.tier !== 'TIER_1') {
+        return reply.status(403).send({ error: 'Opening stock is locked. Only Tier 1 can modify it.' });
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.item.update({
+          where: { id },
+          data: {
+            ...(d.displayName !== undefined ? { displayName: d.displayName } : {}),
+            ...(d.baseUom !== undefined ? { baseUom: d.baseUom } : {}),
+            ...(d.secondaryUom !== undefined ? { secondaryUom: d.secondaryUom } : {}),
+            ...(d.minStockAlert !== undefined ? { minStockAlert: d.minStockAlert } : {}),
+            ...(d.attributes !== undefined ? { attributes: d.attributes as object } : {}),
+          },
+        });
+
+        if (d.openingStock) {
+          const os = d.openingStock;
+          const computedNet =
+            os.netKg > 0 ? os.netKg : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
+          await tx.openingStock.upsert({
+            where: { itemId: id },
+            update: {
+              grossKg: os.grossKg,
+              coreKg: os.coreKg,
+              netKg: computedNet,
+              mtr: os.mtr,
+              nosRolls: os.nosRolls,
+            },
+            create: {
+              itemId: id,
+              grossKg: os.grossKg,
+              coreKg: os.coreKg,
+              netKg: computedNet,
+              mtr: os.mtr,
+              nosRolls: os.nosRolls,
+              source: 'MANUAL',
+            },
+          });
+        }
+
+        return tx.item.findUnique({
+          where: { id },
+          include: { category: true, openingStock: true },
+        });
+      });
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'ITEM_UPDATE',
+        entityType: 'ITEM',
+        entityId: id,
+        before: { displayName: before.displayName },
+        after: { displayName: updated!.displayName },
+      });
+
+      return replyWithRateMask(reply, request.user, { item: updated });
+    }
+  );
+
+  // Soft delete (Tier 1 only)
+  app.delete(
+    '/api/v1/items/:id',
+    { preHandler: [app.authenticate, requirePermission('MASTER_DELETE')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const existing = await prisma.item.findUnique({ where: { id } });
+      if (!existing) return reply.status(404).send({ error: 'Item not found' });
+
+      await prisma.item.update({ where: { id }, data: { isActive: false } });
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'ITEM_DEACTIVATE',
+        entityType: 'ITEM',
+        entityId: id,
+        before: { skuCode: existing.skuCode, isActive: true },
+        after: { isActive: false },
+      });
+      return reply.send({ ok: true });
+    }
+  );
+
+  // Lock Opening Stock baseline (Tier 1 only)
+  app.post(
+    '/api/v1/items/:id/lock-opening',
+    { preHandler: [app.authenticate, requirePermission('LOCK_OPENING_STOCK')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const stock = await prisma.openingStock.findUnique({ where: { itemId: id } });
+      if (!stock) return reply.status(404).send({ error: 'Opening stock record not found' });
+
+      const locked = await prisma.openingStock.update({
+        where: { itemId: id },
+        data: { lockedAt: new Date(), lockedBy: request.user.empCode },
+      });
+      return reply.send({ openingStock: locked });
+    }
+  );
+
+  // DEFINE SKU preview helper endpoint
+  app.post('/api/v1/sku/preview', { preHandler: [app.authenticate] }, async (request, reply) => {
+    const body = request.body as Parameters<typeof buildDefineSku>[0];
+    try {
+      const sku = buildDefineSku(body);
+      return reply.send({ sku });
+    } catch {
+      return reply.status(400).send({ error: 'Invalid DEFINE SKU parameters' });
+    }
+  });
+}

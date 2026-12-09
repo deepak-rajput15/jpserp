@@ -1,0 +1,33 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import { authPlugin } from './plugins/auth.js';
+import { authRoutes } from './routes/auth.js';
+import { staffRoutes } from './routes/staff.js';
+import { masterRoutes } from './routes/masters.js';
+import { partyRoutes } from './routes/parties.js';
+import { dashboardRoutes } from './routes/dashboard.js';
+import { inventoryRoutes } from './routes/inventory.js';
+import { productionRoutes } from './routes/production.js';
+import { purchaseOrderRoutes } from './routes/purchaseOrders.js';
+import { companyRoutes } from './routes/company.js';
+
+export async function buildApp() {
+  const app = Fastify({ logger: false });
+
+  await app.register(cors, { origin: true, credentials: true });
+  await app.register(authPlugin);
+
+  app.get('/health', async () => ({ status: 'ok', service: 'jps-erp-api' }));
+
+  await app.register(authRoutes);
+  await app.register(staffRoutes);
+  await app.register(masterRoutes);
+  await app.register(partyRoutes);
+  await app.register(dashboardRoutes);
+  await app.register(inventoryRoutes);
+  await app.register(productionRoutes);
+  await app.register(purchaseOrderRoutes);
+  await app.register(companyRoutes);
+
+  return app;
+}

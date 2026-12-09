@@ -1,0 +1,194 @@
+import type { FastifyInstance } from 'fastify';
+import {
+  createLinerSpecSchema,
+  createPartySchema,
+  upsertVendorRateSchema,
+} from '@jps/shared';
+import { prisma } from '../lib/prisma.js';
+import { recordAuditLog } from '../lib/audit.js';
+import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+
+export async function partyRoutes(app: FastifyInstance) {
+  app.get(
+    '/api/v1/parties',
+    { preHandler: [app.authenticate, requirePermission('PARTY_READ')] },
+    async (request, reply) => {
+      const { role, q } = request.query as {
+        role?: 'VENDOR' | 'CUSTOMER' | 'JOBWORKER' | 'TRANSPORTER';
+        q?: string;
+      };
+
+      const parties = await prisma.party.findMany({
+        where: {
+          isActive: true,
+          ...(role ? { roles: { has: role } } : {}),
+          ...(q
+            ? {
+                OR: [
+                  { name: { contains: q, mode: 'insensitive' } },
+                  { partyCode: { contains: q, mode: 'insensitive' } },
+                  { gstin: { contains: q, mode: 'insensitive' } },
+                  { city: { contains: q, mode: 'insensitive' } },
+                  { pincode: { contains: q, mode: 'insensitive' } },
+                ],
+              }
+            : {}),
+        },
+        include: {
+          contacts: true,
+          linerSpecs: { orderBy: { sizeLabel: 'asc' } },
+          vendorRates: {
+            include: { item: { select: { id: true, skuCode: true, displayName: true } } },
+          },
+        },
+        orderBy: { name: 'asc' },
+      });
+
+      return replyWithRateMask(reply, request.user, { parties });
+    }
+  );
+
+  app.post(
+    '/api/v1/parties',
+    { preHandler: [app.authenticate, requirePermission('PARTY_CREATE')] },
+    async (request, reply) => {
+      const parsed = createPartySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+      const d = parsed.data;
+      const baseCode =
+        d.partyCode ||
+        `PTY-${d.name
+          .toUpperCase()
+          .replace(/[^A-Z0-9]+/g, '_')
+          .replace(/^_|_$/g, '')
+          .slice(0, 16)}`;
+
+      let partyCode = baseCode;
+      if (d.partyCode) {
+        const existing = await prisma.party.findUnique({ where: { partyCode } });
+        if (existing) {
+          return reply.status(409).send({ error: 'Party code already exists' });
+        }
+      } else {
+        let suffix = 1;
+        while (await prisma.party.findUnique({ where: { partyCode } })) {
+          suffix++;
+          partyCode = `${baseCode}-${suffix}`;
+        }
+      }
+
+      const created = await prisma.party.create({
+        data: {
+          partyCode,
+          name: d.name.toUpperCase(),
+          roles: d.roles,
+          email: d.email || null,
+          gstin: d.gstin || null,
+          pan: d.pan || null,
+          city: d.city || null,
+          state: d.state || null,
+          pincode: d.pincode || null,
+          address: d.address || null,
+          creditDays: d.creditDays,
+          contacts: {
+            create: d.contacts.map((c) => ({
+              name: c.name,
+              phone: c.phone,
+              email: c.email || null,
+              designation: c.designation ?? null,
+              isPrimary: c.isPrimary,
+            })),
+          },
+        },
+        include: { contacts: true, linerSpecs: true },
+      });
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'PARTY_CREATE',
+        entityType: 'PARTY',
+        entityId: created.id,
+        after: { partyCode: created.partyCode, name: created.name, roles: created.roles },
+      });
+
+      return reply.status(201).send({ party: created });
+    }
+  );
+
+  app.post(
+    '/api/v1/parties/:id/liners',
+    { preHandler: [app.authenticate, requirePermission('PARTY_EDIT')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = createLinerSpecSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+
+      const party = await prisma.party.findUnique({ where: { id } });
+      if (!party) return reply.status(404).send({ error: 'Party not found' });
+
+      const d = parsed.data;
+      const spec = await prisma.linerSpec.upsert({
+        where: { partyId_sizeLabel: { partyId: id, sizeLabel: d.sizeLabel } },
+        update: {
+          material: d.material,
+          weightGms: d.weightGms,
+          orderBufferKg: d.orderBufferKg,
+          notes: d.notes ?? null,
+        },
+        create: {
+          partyId: id,
+          sizeLabel: d.sizeLabel,
+          material: d.material,
+          weightGms: d.weightGms,
+          orderBufferKg: d.orderBufferKg,
+          notes: d.notes ?? null,
+        },
+      });
+
+      return reply.status(201).send({ linerSpec: spec });
+    }
+  );
+
+  app.post(
+    '/api/v1/parties/:id/rates',
+    { preHandler: [app.authenticate, requirePermission('VIEW_RATES')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = upsertVendorRateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+
+      const d = parsed.data;
+      const rate = await prisma.itemVendorRate.upsert({
+        where: { partyId_itemId: { partyId: id, itemId: d.itemId } },
+        update: {
+          ratePerUnit: d.ratePerUnit,
+          uom: d.uom,
+          remarks: d.remarks ?? null,
+        },
+        create: {
+          partyId: id,
+          itemId: d.itemId,
+          ratePerUnit: d.ratePerUnit,
+          uom: d.uom,
+          remarks: d.remarks ?? null,
+        },
+      });
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'VENDOR_RATE_UPSERT',
+        entityType: 'ITEM_VENDOR_RATE',
+        entityId: rate.id,
+        after: { partyId: id, itemId: d.itemId, ratePerUnit: d.ratePerUnit },
+      });
+
+      return reply.status(201).send({ rate });
+    }
+  );
+}
