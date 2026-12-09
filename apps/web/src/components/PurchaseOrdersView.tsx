@@ -360,7 +360,7 @@ export function PurchaseOrdersView({
   }, []);
 
   async function fetchLineRateHint(itemId: string, suppId: string, mode: PricingMode): Promise<{ price: string; hint: string }> {
-    if (mode === 'BLANK') return { price: '', hint: 'Blank on PDF' };
+    if (mode === 'BLANK') return { price: '', hint: '' };
     if (!itemId || !suppId) return { price: '', hint: 'Pick Supplier & Item' };
     try {
       const r = await apiFetch<{
@@ -772,7 +772,6 @@ export function PurchaseOrdersView({
                           <th className="py-2 px-3">S.No</th>
                           <th className="py-2 px-3">Description</th>
                           <th className="py-2 px-3">HSN</th>
-                          <th className="py-2 px-3">Price Option</th>
                           <th className="py-2 px-3 text-right">Unit Price</th>
                           <th className="py-2 px-3 text-right">Ordered</th>
                           <th className="py-2 px-3 text-right">GST</th>
@@ -795,30 +794,30 @@ export function PurchaseOrdersView({
                                 {it.descriptionOverride || it.item.displayName}
                               </td>
                               <td className="py-2 px-3 font-mono text-slate-500">{it.hsnCode || '—'}</td>
-                              <td className="py-2 px-3">
-                                <span className="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-medium">
-                                  {it.pricingMode === 'LAST_PURCHASE'
-                                    ? '1. Last Purchase'
-                                    : it.pricingMode === 'JPS_DECIDED'
-                                      ? '2. JPS Decided'
-                                      : '3. Blank'}
-                                </span>
-                              </td>
                               <td className="py-2 px-3 text-right font-mono">
-                                {it.pricingMode === 'BLANK'
-                                  ? <span className="text-slate-400 italic">Blank</span>
-                                  : it.unitPrice != null
-                                    ? `₹${it.unitPrice}`
-                                    : user.effectiveCanViewRates ? '—' : 'Masked'}
+                                {it.pricingMode === 'BLANK' ? null : (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-medium text-slate-600">
+                                      {it.pricingMode === 'LAST_PURCHASE' ? 'Last Purchase' : 'JPS Decided'}
+                                    </span>
+                                    <span className="font-semibold text-slate-900">
+                                      {it.unitPrice != null
+                                        ? `₹${it.unitPrice}`
+                                        : user.effectiveCanViewRates
+                                          ? ''
+                                          : 'Masked'}
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2 px-3 text-right font-mono">{Number(it.orderedQty)} {it.uom}</td>
                               <td className="py-2 px-3 text-right font-mono text-slate-600">{gstPct}%</td>
                               <td className="py-2 px-3 text-right font-mono font-semibold text-slate-800">
                                 {it.pricingMode === 'BLANK'
-                                  ? '—'
+                                  ? null
                                   : lineTot != null && user.effectiveCanViewRates
                                     ? `₹${formatInr(lineTot)}`
-                                    : user.effectiveCanViewRates ? '—' : 'Masked'}
+                                    : user.effectiveCanViewRates ? '' : 'Masked'}
                               </td>
                               <td className="py-2 px-3 text-right font-mono">
                                 <span className="text-emerald-700">{Number(it.receivedQty)}</span> /{' '}
@@ -1066,8 +1065,8 @@ export function PurchaseOrdersView({
 
           <ErpFormSection
             step={2}
-            title="Material Line Items, HSN & 3-Option Unit Pricing"
-            subtitle="Per line choose: 1) As per Last Purchase, 2) JPS Decided Price, or 3) Blank"
+            title="Material Line Items, HSN & Unit Pricing"
+            subtitle="Per line choose: Last Purchase, JPS Decided, or Blank"
             rightSlot={
               <div className="flex items-center gap-2.5">
                 {user.effectiveCanViewRates && createTotals.grandTotal > 0 && (
@@ -1181,61 +1180,63 @@ export function PurchaseOrdersView({
                     </div>
 
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-1 items-end">
-                      <ErpField label="Unit Price Option" className="lg:col-span-5">
-                        <div className="grid grid-cols-3 gap-1.5 bg-slate-200/60 p-1 rounded-xl">
-                          {(
-                            [
-                              { id: 'LAST_PURCHASE', label: '1. Last Pur.' },
-                              { id: 'JPS_DECIDED', label: '2. JPS Rate' },
-                              { id: 'BLANK', label: '3. Blank' },
-                            ] as const
-                          ).map((pm) => (
-                            <button
-                              key={pm.id}
-                              type="button"
-                              onClick={() => updateCreateLine(idx, { pricingMode: pm.id })}
-                              className={`h-8 px-2 rounded-lg text-xs font-semibold transition-all ${
-                                line.pricingMode === pm.id
-                                  ? 'bg-indigo-600 text-white shadow-xs'
-                                  : 'text-slate-600 hover:bg-white/70'
-                              }`}
-                            >
-                              {pm.label}
-                            </button>
-                          ))}
-                        </div>
-                      </ErpField>
-
                       <ErpField
                         label="Unit Price"
-                        hint={line.priceHint || undefined}
-                        className="lg:col-span-3"
+                        hint={line.pricingMode === 'BLANK' ? undefined : line.priceHint || undefined}
+                        className="lg:col-span-8"
                       >
-                        <ErpInput
-                          type="number"
-                          step="0.01"
-                          unit="Rs."
-                          disabled={
-                            line.pricingMode === 'BLANK' ||
-                            line.pricingMode === 'LAST_PURCHASE' ||
-                            !user.effectiveCanViewRates
-                          }
-                          value={
-                            line.pricingMode === 'BLANK'
-                              ? ''
-                              : !user.effectiveCanViewRates
-                                ? ''
-                                : line.unitPrice
-                          }
-                          onChange={(e) => updateCreateLine(idx, { unitPrice: e.target.value })}
-                          placeholder={
-                            line.pricingMode === 'BLANK'
-                              ? 'Kept Blank'
-                              : !user.effectiveCanViewRates
-                                ? 'Tier 1 / Auto'
-                                : '0.00'
-                          }
-                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-7 grid grid-cols-3 gap-1.5 bg-slate-200/60 p-1 rounded-xl">
+                            {(
+                              [
+                                { id: 'LAST_PURCHASE', label: 'Last Purchase' },
+                                { id: 'JPS_DECIDED', label: 'JPS Decided' },
+                                { id: 'BLANK', label: 'Blank' },
+                              ] as const
+                            ).map((pm) => (
+                              <button
+                                key={pm.id}
+                                type="button"
+                                onClick={() => updateCreateLine(idx, { pricingMode: pm.id })}
+                                className={`h-8 px-2 rounded-lg text-xs font-semibold transition-all ${
+                                  line.pricingMode === pm.id
+                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                    : 'text-slate-600 hover:bg-white/70'
+                                }`}
+                              >
+                                {pm.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="sm:col-span-5">
+                            <ErpInput
+                              type="number"
+                              step="0.01"
+                              unit={line.pricingMode === 'BLANK' ? undefined : 'Rs.'}
+                              disabled={
+                                line.pricingMode === 'BLANK' ||
+                                line.pricingMode === 'LAST_PURCHASE' ||
+                                !user.effectiveCanViewRates
+                              }
+                              value={
+                                line.pricingMode === 'BLANK'
+                                  ? ''
+                                  : !user.effectiveCanViewRates
+                                    ? ''
+                                    : line.unitPrice
+                              }
+                              onChange={(e) => updateCreateLine(idx, { unitPrice: e.target.value })}
+                              placeholder={
+                                line.pricingMode === 'BLANK'
+                                  ? ''
+                                  : !user.effectiveCanViewRates
+                                    ? 'Tier 1 / Auto'
+                                    : '0.00'
+                              }
+                            />
+                          </div>
+                        </div>
                       </ErpField>
 
                       <ErpField label="GST %" className="lg:col-span-2">
@@ -1379,38 +1380,37 @@ export function PurchaseOrdersView({
                         className="!h-9 !text-xs font-mono"
                       />
                     </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Price Mode</span>
-                      <ErpSelect
-                        value={al.pricingMode}
-                        onChange={(e) => {
-                          const next = [...amendLines];
-                          next[idx].pricingMode = e.target.value as PricingMode;
-                          if (next[idx].pricingMode === 'BLANK') next[idx].unitPrice = '';
-                          setAmendLines(next);
-                        }}
-                        className="!h-9 !text-xs"
-                      >
-                        <option value="LAST_PURCHASE">1. Last Pur.</option>
-                        <option value="JPS_DECIDED">2. JPS Rate</option>
-                        <option value="BLANK">3. Blank</option>
-                      </ErpSelect>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Rate (Rs.)</span>
-                      <ErpInput
-                        type="number"
-                        step="0.01"
-                        disabled={al.pricingMode === 'BLANK'}
-                        value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
-                        onChange={(e) => {
-                          const next = [...amendLines];
-                          next[idx].unitPrice = e.target.value;
-                          setAmendLines(next);
-                        }}
-                        placeholder={al.pricingMode === 'BLANK' ? 'Blank' : 'Rate'}
-                        className="!h-9 !text-xs"
-                      />
+                    <div className="sm:col-span-4">
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Unit Price</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <ErpSelect
+                          value={al.pricingMode}
+                          onChange={(e) => {
+                            const next = [...amendLines];
+                            next[idx].pricingMode = e.target.value as PricingMode;
+                            if (next[idx].pricingMode === 'BLANK') next[idx].unitPrice = '';
+                            setAmendLines(next);
+                          }}
+                          className="!h-9 !text-xs"
+                        >
+                          <option value="LAST_PURCHASE">Last Purchase</option>
+                          <option value="JPS_DECIDED">JPS Decided</option>
+                          <option value="BLANK">Blank</option>
+                        </ErpSelect>
+                        <ErpInput
+                          type="number"
+                          step="0.01"
+                          disabled={al.pricingMode === 'BLANK'}
+                          value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
+                          onChange={(e) => {
+                            const next = [...amendLines];
+                            next[idx].unitPrice = e.target.value;
+                            setAmendLines(next);
+                          }}
+                          placeholder={al.pricingMode === 'BLANK' ? '' : 'Rate'}
+                          className="!h-9 !text-xs"
+                        />
+                      </div>
                     </div>
                     <div className="sm:col-span-1">
                       <span className="text-[11px] font-semibold text-slate-500 block mb-1">GST%</span>
@@ -1699,7 +1699,7 @@ export function PurchaseOrdersView({
                                 : hasRate
                                   ? formatInr(Number(it.unitPrice))
                                   : it.pricingMode === 'LAST_PURCHASE'
-                                    ? 'Last Pur.'
+                                    ? 'Last Purchase'
                                     : ''}
                             </td>
                             <td className="border-r border-black py-1.5 px-1.5 text-right font-mono">
@@ -1742,34 +1742,44 @@ export function PurchaseOrdersView({
                       <div className="px-3 py-1.5 flex justify-between">
                         <span>Taxable Subtotal</span>
                         <span className="font-mono font-semibold">
-                          {showMoney && !pTotals.hasOpenRate ? `₹ ${formatInr(pTotals.taxableSubtotal)}` : showMoney && pTotals.taxableSubtotal > 0 ? `₹ ${formatInr(pTotals.taxableSubtotal)}*` : 'Open / As Settled'}
+                          {showMoney && pTotals.taxableSubtotal > 0
+                            ? `₹ ${formatInr(pTotals.taxableSubtotal)}${pTotals.hasOpenRate ? '*' : ''}`
+                            : ''}
                         </span>
                       </div>
                       {printPo.gstType === 'INTER' ? (
                         <div className="px-3 py-1.5 flex justify-between">
                           <span>IGST Total</span>
-                          <span className="font-mono">{showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst)}` : 'Extra as applicable'}</span>
+                          <span className="font-mono">
+                            {showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst)}` : ''}
+                          </span>
                         </div>
                       ) : (
                         <>
                           <div className="px-3 py-1.5 flex justify-between">
                             <span>CGST</span>
-                            <span className="font-mono">{showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst / 2)}` : 'Extra as applicable'}</span>
+                            <span className="font-mono">
+                              {showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst / 2)}` : ''}
+                            </span>
                           </div>
                           <div className="px-3 py-1.5 flex justify-between">
                             <span>SGST</span>
-                            <span className="font-mono">{showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst / 2)}` : 'Extra as applicable'}</span>
+                            <span className="font-mono">
+                              {showMoney && pTotals.totalGst > 0 ? `₹ ${formatInr(pTotals.totalGst / 2)}` : ''}
+                            </span>
                           </div>
                         </>
                       )}
                       <div className="px-3 py-1.5 flex justify-between">
                         <span>Freight / Forwarding</span>
-                        <span className="font-mono">{showMoney ? `₹ ${formatInr(pTotals.freight)}` : '—'}</span>
+                        <span className="font-mono">
+                          {showMoney && pTotals.freight > 0 ? `₹ ${formatInr(pTotals.freight)}` : ''}
+                        </span>
                       </div>
                       <div className="px-3 py-2 flex justify-between bg-slate-100 font-bold text-xs">
                         <span>GRAND TOTAL (INR)</span>
                         <span className="font-mono">
-                          {showMoney && pTotals.grandTotal > 0 ? `₹ ${formatInr(pTotals.grandTotal)}` : 'Open Rate PO'}
+                          {showMoney && pTotals.grandTotal > 0 ? `₹ ${formatInr(pTotals.grandTotal)}` : ''}
                         </span>
                       </div>
                     </div>
