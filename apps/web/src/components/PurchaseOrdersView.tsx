@@ -1541,9 +1541,9 @@ export function PurchaseOrdersView({
         const pTotals = computePoTotals(printPo.items, printPo.freightCharges);
         const showMoney = user.effectiveCanViewRates;
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-white rounded-2xl max-w-5xl w-full p-5 space-y-4 my-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div id="po-print-modal-backdrop" className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-5">
+            <div id="po-print-modal-card" className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-white">
                 <span className="text-sm font-bold text-slate-800">Official Purchase Order (GST Format + Internal GRN Table)</span>
                 <div className="flex items-center gap-2">
                   {canEditCompany && onOpenCompanySettings && (
@@ -1564,13 +1564,14 @@ export function PurchaseOrdersView({
                   >
                     <Printer className="w-3.5 h-3.5" /> Print / Save PDF
                   </button>
-                  <button onClick={() => setPrintPo(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                  <button onClick={() => setPrintPo(null)} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
               </div>
 
-              <div id="po-printable-sheet" className="bg-white text-slate-900 text-xs space-y-3">
+              <div id="po-print-modal-scroll" className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-100/70">
+                <div id="po-printable-sheet" className="bg-white text-slate-900 text-xs space-y-3 p-4 sm:p-5 border border-slate-200 shadow-xs">
                 <div className="border-2 border-black">
                   {/* Top Letterhead Banner (ISSUED BY / BUYER) */}
                   <div className="px-3.5 py-2.5 border-b-2 border-black bg-slate-50 flex flex-wrap items-start justify-between gap-3">
@@ -1833,6 +1834,7 @@ export function PurchaseOrdersView({
                       {printPo.sentBy?.name ? `${printPo.sentBy.name} (Released)` : 'Authorised Signatory'}
                     </div>
                   </div>
+                </div>
                 </div>
               </div>
             </div>

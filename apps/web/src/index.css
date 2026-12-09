@@ -1,8 +1,27 @@
 @import "tailwindcss";
 
+@page {
+  size: A4;
+  margin: 8mm;
+}
+
 @media print {
   body * {
     visibility: hidden;
+  }
+  #po-print-modal-backdrop,
+  #po-print-modal-card,
+  #po-print-modal-scroll {
+    position: static !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: white !important;
+    box-shadow: none !important;
+    border: none !important;
   }
   #po-printable-sheet,
   #po-printable-sheet * {
@@ -14,7 +33,8 @@
     top: 0;
     width: 100%;
     margin: 0;
-    padding: 16px;
+    padding: 0;
+    border: none !important;
     background: white;
     box-shadow: none !important;
   }
