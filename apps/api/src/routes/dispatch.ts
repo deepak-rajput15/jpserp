@@ -1,0 +1,593 @@
+import type { FastifyInstance } from 'fastify';
+import {
+  canUserViewRates,
+  createBagConversionSchema,
+  createDispatchChallanSchema,
+  updateLinerBufferSchema,
+} from '@jps/shared';
+import { prisma } from '../lib/prisma.js';
+import { recordAuditLog } from '../lib/audit.js';
+import { notifyManagersStockUpdate } from '../lib/notifications.js';
+import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+
+const FG_BAG_CODES = ['UNLAM_BAGS', 'LAM_BAGS', 'FILM_BAGS', 'KP_LAM_BAGS'];
+
+export async function dispatchRoutes(app: FastifyInstance) {
+  // 1. Finishing & Dispatch Dashboard Summary + Active FG Bag Lots
+  app.get(
+    '/api/v1/dispatch/summary',
+    { preHandler: [app.authenticate, requirePermission('BAG_READ')] },
+    async (_request, reply) => {
+      const [fgBagUnits, runCount, challanAgg] = await Promise.all([
+        prisma.stockUnit.findMany({
+          where: {
+            status: { in: ['IN_STOCK', 'PARTIAL'] },
+            item: { category: { code: { in: FG_BAG_CODES } } },
+          },
+          include: {
+            item: {
+              select: {
+                id: true,
+                skuCode: true,
+                displayName: true,
+                attributes: true,
+                category: { select: { code: true, name: true } },
+              },
+            },
+            vendor: { select: { id: true, name: true, partyCode: true } },
+          },
+          orderBy: [{ inwardDate: 'desc' }, { createdAt: 'desc' }],
+          take: 1000,
+        }),
+        prisma.bagConversionRun.count(),
+        prisma.dispatchChallan.aggregate({
+          _sum: { totalPcs: true, totalBales: true, totalNetKg: true },
+          _count: { _all: true },
+        }),
+      ]);
+
+      const totalAvailablePcs = fgBagUnits.reduce((s, u) => s + Number(u.remainingNos), 0);
+      const totalAvailableKg = Number(
+        fgBagUnits.reduce((s, u) => s + Number(u.remainingNetKg), 0).toFixed(3)
+      );
+
+      return reply.send({
+        summary: {
+          availableLots: fgBagUnits.length,
+          availableBagPcs: totalAvailablePcs,
+          availableNetKg: totalAvailableKg,
+          conversionRuns: runCount,
+          dispatchCount: challanAgg._count._all,
+          dispatchedPcs: challanAgg._sum.totalPcs ?? 0,
+          dispatchedBales: challanAgg._sum.totalBales ?? 0,
+          dispatchedNetKg: Number(Number(challanAgg._sum.totalNetKg ?? 0).toFixed(3)),
+        },
+        fgBagUnits,
+      });
+    }
+  );
+
+  // 2. List Bag Cutting, Stitching & Bale Packing Runs
+  app.get(
+    '/api/v1/dispatch/runs',
+    { preHandler: [app.authenticate, requirePermission('BAG_READ')] },
+    async (request, reply) => {
+      const { stage, limit } = request.query as { stage?: string; limit?: string };
+      const take = Math.min(Number(limit ?? 200) || 200, 1000);
+
+      const runs = await prisma.bagConversionRun.findMany({
+        where: {
+          ...(stage && stage !== 'ALL' ? { stage: stage as never } : {}),
+        },
+        include: {
+          party: { select: { id: true, name: true, partyCode: true } },
+          fgItem: {
+            select: {
+              id: true,
+              skuCode: true,
+              displayName: true,
+              category: { select: { code: true, name: true } },
+            },
+          },
+          fgStockUnit: { select: { id: true, rollNo: true, remainingNos: true, remainingNetKg: true, status: true } },
+          createdBy: { select: { empCode: true, name: true } },
+          inputs: {
+            include: {
+              stockUnit: {
+                select: {
+                  rollNo: true,
+                  item: { select: { displayName: true, category: { select: { name: true } } } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ runDate: 'desc' }, { createdAt: 'desc' }],
+        take,
+      });
+
+      return reply.send({ runs });
+    }
+  );
+
+  // 3. Log Cutting / Stitching / Pouch / Bale Packing Conversion Run
+  app.post(
+    '/api/v1/dispatch/runs',
+    { preHandler: [app.authenticate, requirePermission('BAG_CONVERT')] },
+    async (request, reply) => {
+      const parsed = createBagConversionSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+      const d = parsed.data;
+      if (d.outputGrossKg <= d.outputTareKg) {
+        return reply.status(400).send({ error: 'Output Gross Kg must be greater than Tare Kg' });
+      }
+
+      const fgItem = await prisma.item.findUnique({
+        where: { id: d.fgItemId },
+        include: { category: true },
+      });
+      if (!fgItem || !fgItem.isActive) {
+        return reply.status(404).send({ error: 'Finished Bag item not found or inactive' });
+      }
+
+      const runDate = d.runDate ? new Date(d.runDate) : new Date();
+      const tag = runDate.toISOString().slice(2, 7).replace('-', '');
+      const runCode = `BG-${tag}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const baleNo = d.baleNo?.trim().toUpperCase() || `BL-${tag}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const existingUnit = await prisma.stockUnit.findUnique({ where: { rollNo: baleNo } });
+      if (existingUnit) {
+        return reply.status(409).send({ error: `Lot / Bale No already exists: ${baleNo}` });
+      }
+
+      const outputNetKg = Number((d.outputGrossKg - d.outputTareKg).toFixed(3));
+      const avgBagWeightGms = Number(((outputNetKg * 1000) / d.outputBagPcs).toFixed(2));
+      const totalConsumeKg = Number(
+        d.inputs.reduce((s, r) => s + r.consumeKg, 0).toFixed(3)
+      );
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        for (const inp of d.inputs) {
+          const unit = await tx.stockUnit.findUnique({ where: { id: inp.stockUnitId } });
+          if (!unit) return { errorStatus: 404, errorMsg: 'Input roll/lot not found' };
+          const avail = Number(unit.remainingNetKg);
+          if (avail < inp.consumeKg) {
+            return {
+              errorStatus: 400,
+              errorMsg: `Insufficient stock in ${unit.rollNo}: available ${avail} kg`,
+            };
+          }
+          const remKg = Number((avail - inp.consumeKg).toFixed(3));
+          const remMtr = Math.max(0, Number((Number(unit.remainingMtr) - inp.consumeMtr).toFixed(2)));
+          const remNos = Math.max(0, unit.remainingNos - inp.consumeNos);
+
+          await tx.stockUnit.update({
+            where: { id: unit.id },
+            data: {
+              remainingNetKg: remKg,
+              remainingMtr: remMtr,
+              remainingNos: remNos,
+              status: remKg <= 0.05 ? 'CONSUMED' : 'PARTIAL',
+            },
+          });
+
+          await tx.stockLedger.create({
+            data: {
+              movementType: 'PRODUCTION_CONSUME',
+              entryDate: runDate,
+              itemId: unit.itemId,
+              stockUnitId: unit.id,
+              departmentCode: d.stage === 'CUTTING' || d.stage === 'STITCHING_LINER' ? 'CUTTING_STITCHING' : 'DISPATCH',
+              jobName: d.jobName,
+              usedIn: runCode,
+              deltaNetKg: -inp.consumeKg,
+              closingNetKg: remKg,
+              deltaMtr: -inp.consumeMtr,
+              closingMtr: remMtr,
+              deltaNos: -inp.consumeNos,
+              closingNos: remNos,
+              remarks: `Consumed in ${d.stage} (${runCode})`,
+              createdById: request.user.userId,
+            },
+          });
+        }
+
+        const fgUnit = await tx.stockUnit.create({
+          data: {
+            rollNo: baleNo,
+            itemId: fgItem.id,
+            vendorId: d.partyId || null,
+            companyName: `BALES:${d.outputBales}`,
+            challanNo: runCode,
+            inwardDate: runDate,
+            grossKg: d.outputGrossKg,
+            coreKg: d.outputTareKg,
+            initialNetKg: outputNetKg,
+            remainingNetKg: outputNetKg,
+            initialMtr: 0,
+            remainingMtr: 0,
+            initialNos: d.outputBagPcs,
+            remainingNos: d.outputBagPcs,
+            mtrMode: 'MANUAL',
+            balanceRoll: true,
+            status: 'IN_STOCK',
+            isOpening: false,
+          },
+        });
+
+        await tx.stockLedger.create({
+          data: {
+            movementType: 'PRODUCTION_OUTPUT',
+            entryDate: runDate,
+            itemId: fgItem.id,
+            stockUnitId: fgUnit.id,
+            vendorId: d.partyId || null,
+            departmentCode: 'CUTTING_STITCHING',
+            jobName: d.jobName,
+            usedIn: `${d.outputBales} Bales / ${d.outputBagPcs} PCS`,
+            grossKg: d.outputGrossKg,
+            coreKg: d.outputTareKg,
+            deltaNetKg: outputNetKg,
+            closingNetKg: outputNetKg,
+            deltaNos: d.outputBagPcs,
+            closingNos: d.outputBagPcs,
+            remarks: `Bag conversion output (${d.stage})`,
+            createdById: request.user.userId,
+          },
+        });
+
+        if (d.wastageKg > 0) {
+          await tx.stockLedger.create({
+            data: {
+              movementType: 'WASTAGE',
+              entryDate: runDate,
+              itemId: fgItem.id,
+              departmentCode: 'CUTTING_STITCHING',
+              jobName: d.jobName,
+              usedIn: runCode,
+              deltaNetKg: -d.wastageKg,
+              closingNetKg: 0,
+              remarks: d.wastageType || 'Cutting / Trim Scrap',
+              createdById: request.user.userId,
+            },
+          });
+        }
+
+        const createdRun = await tx.bagConversionRun.create({
+          data: {
+            runCode,
+            runDate,
+            stage: d.stage,
+            shift: d.shift,
+            machineNo: d.machineNo || null,
+            jobName: d.jobName,
+            partyId: d.partyId || null,
+            fgItemId: fgItem.id,
+            fgStockUnitId: fgUnit.id,
+            totalConsumeKg,
+            outputBagPcs: d.outputBagPcs,
+            outputBales: d.outputBales,
+            outputGrossKg: d.outputGrossKg,
+            outputTareKg: d.outputTareKg,
+            outputNetKg,
+            avgBagWeightGms,
+            wastageKg: d.wastageKg,
+            wastageType: d.wastageType || null,
+            remarks: d.remarks || null,
+            createdById: request.user.userId,
+            inputs: {
+              create: d.inputs.map((inp) => ({
+                stockUnitId: inp.stockUnitId,
+                consumeKg: inp.consumeKg,
+                consumeMtr: inp.consumeMtr,
+                consumeNos: inp.consumeNos,
+              })),
+            },
+          },
+          include: {
+            fgItem: true,
+            fgStockUnit: true,
+            party: true,
+          },
+        });
+
+        return { run: createdRun };
+      });
+
+      if ('errorStatus' in txResult) {
+        return reply.status(txResult.errorStatus as number).send({ error: txResult.errorMsg });
+      }
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'BAG_CONVERSION_RUN',
+        entityType: 'BAG_CONVERSION_RUN',
+        entityId: txResult.run.id,
+        after: { runCode, pcs: d.outputBagPcs, netKg: outputNetKg, baleNo },
+      });
+
+      await notifyManagersStockUpdate({
+        kind: 'BAG',
+        entityId: txResult.run.id,
+        refCode: runCode,
+        title: `Finished Bag Stock Updated (${runCode})`,
+        message: `${d.jobName} (${d.stage.replace(/_/g, ' ')}) packed ${d.outputBagPcs.toLocaleString()} bags (${
+          d.outputBales
+        } bales, ${outputNetKg} kg net) into ${baleNo}.`,
+        actorUserId: request.user.userId,
+      });
+
+      return reply.status(201).send(txResult);
+    }
+  );
+
+  // 4. List Dispatch Challans
+  app.get(
+    '/api/v1/dispatch/challans',
+    { preHandler: [app.authenticate, requirePermission('BAG_READ')] },
+    async (request, reply) => {
+      const { q, limit } = request.query as { q?: string; limit?: string };
+      const take = Math.min(Number(limit ?? 200) || 200, 1000);
+      const search = q?.trim();
+
+      const challans = await prisma.dispatchChallan.findMany({
+        where: search
+          ? {
+              OR: [
+                { challanNumber: { contains: search, mode: 'insensitive' } },
+                { customerName: { contains: search, mode: 'insensitive' } },
+                { vehicleNo: { contains: search, mode: 'insensitive' } },
+                { transporterName: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : undefined,
+        include: {
+          customer: {
+            select: {
+              id: true,
+              partyCode: true,
+              name: true,
+              email: true,
+              gstin: true,
+              address: true,
+              city: true,
+              state: true,
+              pincode: true,
+              contacts: { select: { name: true, phone: true } },
+            },
+          },
+          dispatchedBy: { select: { empCode: true, name: true } },
+          items: {
+            orderBy: { sNo: 'asc' },
+            include: {
+              item: {
+                select: {
+                  id: true,
+                  skuCode: true,
+                  displayName: true,
+                  category: { select: { name: true } },
+                },
+              },
+              stockUnit: { select: { rollNo: true } },
+            },
+          },
+        },
+        orderBy: [{ dispatchDate: 'desc' }, { createdAt: 'desc' }],
+        take,
+      });
+
+      return replyWithRateMask(reply, request.user, { challans });
+    }
+  );
+
+  // 5. Create Dispatch Challan (Deducts FG Bag StockUnits & Generates Challan)
+  app.post(
+    '/api/v1/dispatch/challans',
+    { preHandler: [app.authenticate, requirePermission('DISPATCH_CREATE')] },
+    async (request, reply) => {
+      const parsed = createDispatchChallanSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+      const d = parsed.data;
+
+      const customer = await prisma.party.findUnique({ where: { id: d.customerId } });
+      if (!customer) {
+        return reply.status(404).send({ error: 'Customer party not found' });
+      }
+
+      const dispatchDate = d.dispatchDate ? new Date(d.dispatchDate) : new Date();
+      const tag = dispatchDate.toISOString().slice(2, 7).replace('-', '');
+      const challanNumber =
+        d.challanNumber?.trim().toUpperCase() || `DC-${tag}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const existing = await prisma.dispatchChallan.findUnique({ where: { challanNumber } });
+      if (existing) {
+        return reply.status(409).send({ error: `Challan Number already exists: ${challanNumber}` });
+      }
+
+      const allowRates = canUserViewRates(request.user);
+      const customerAddress = [
+        customer.address,
+        customer.city,
+        customer.state,
+        customer.pincode ? `PIN ${customer.pincode}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        const lineCreates: Array<{
+          sNo: number;
+          stockUnitId: string;
+          itemId: string;
+          qtyPcs: number;
+          qtyBales: number;
+          netKg: number;
+          ratePerPc: number | null;
+        }> = [];
+
+        let totalPcs = 0;
+        let totalBales = 0;
+        let totalNetKg = 0;
+
+        for (let idx = 0; idx < d.items.length; idx++) {
+          const line = d.items[idx];
+          const unit = await tx.stockUnit.findUnique({ where: { id: line.stockUnitId } });
+          if (!unit) {
+            return { errorStatus: 404, errorMsg: `Bag Lot / Bale not found on line ${idx + 1}` };
+          }
+          if (unit.remainingNos < line.qtyPcs) {
+            return {
+              errorStatus: 400,
+              errorMsg: `Insufficient PCS in ${unit.rollNo}: available ${unit.remainingNos} PCS`,
+            };
+          }
+          if (Number(unit.remainingNetKg) < line.netKg) {
+            return {
+              errorStatus: 400,
+              errorMsg: `Insufficient Kg in ${unit.rollNo}: available ${Number(unit.remainingNetKg)} kg`,
+            };
+          }
+
+          const remNos = unit.remainingNos - line.qtyPcs;
+          const remKg = Number((Number(unit.remainingNetKg) - line.netKg).toFixed(3));
+          const isConsumed = remNos <= 0 || remKg <= 0.05;
+
+          await tx.stockUnit.update({
+            where: { id: unit.id },
+            data: {
+              remainingNos: remNos,
+              remainingNetKg: Math.max(0, remKg),
+              status: isConsumed ? 'CONSUMED' : 'PARTIAL',
+            },
+          });
+
+          await tx.stockLedger.create({
+            data: {
+              movementType: 'OUTWARD_ISSUE',
+              entryDate: dispatchDate,
+              itemId: unit.itemId,
+              stockUnitId: unit.id,
+              vendorId: customer.id,
+              departmentCode: 'DISPATCH',
+              jobName: customer.name,
+              challanNo: challanNumber,
+              deltaNetKg: -line.netKg,
+              closingNetKg: Math.max(0, remKg),
+              deltaNos: -line.qtyPcs,
+              closingNos: remNos,
+              remarks: `Dispatched to ${customer.name} (Vehicle: ${d.vehicleNo || 'N/A'})`,
+              createdById: request.user.userId,
+            },
+          });
+
+          totalPcs += line.qtyPcs;
+          totalBales += line.qtyBales;
+          totalNetKg += line.netKg;
+
+          lineCreates.push({
+            sNo: idx + 1,
+            stockUnitId: unit.id,
+            itemId: unit.itemId,
+            qtyPcs: line.qtyPcs,
+            qtyBales: line.qtyBales,
+            netKg: line.netKg,
+            ratePerPc: allowRates && line.ratePerPc != null ? line.ratePerPc : null,
+          });
+        }
+
+        const challan = await tx.dispatchChallan.create({
+          data: {
+            challanNumber,
+            dispatchDate,
+            customerId: customer.id,
+            customerName: customer.name,
+            customerGstin: customer.gstin,
+            customerAddress: customerAddress || null,
+            transporterName: d.transporterName || null,
+            vehicleNo: d.vehicleNo || null,
+            lrNo: d.lrNo || null,
+            ewayBillNo: d.ewayBillNo || null,
+            freightTerms: d.freightTerms || null,
+            totalPcs,
+            totalBales,
+            totalNetKg: Number(totalNetKg.toFixed(3)),
+            remarks: d.remarks || null,
+            dispatchedById: request.user.userId,
+            items: { create: lineCreates },
+          },
+          include: {
+            customer: true,
+            dispatchedBy: { select: { empCode: true, name: true } },
+            items: {
+              include: { item: true, stockUnit: true },
+            },
+          },
+        });
+
+        return { challan };
+      });
+
+      if ('errorStatus' in txResult) {
+        return reply.status(txResult.errorStatus as number).send({ error: txResult.errorMsg });
+      }
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'DISPATCH_CHALLAN_CREATE',
+        entityType: 'DISPATCH_CHALLAN',
+        entityId: txResult.challan.id,
+        after: { challanNumber, customer: customer.name, totalPcs: txResult.challan.totalPcs },
+      });
+
+      reply.status(201);
+      return replyWithRateMask(reply, request.user, txResult);
+    }
+  );
+
+  // 6. Customer Liner Order vs Buffer Tracker (LINER sheet workflow)
+  app.get(
+    '/api/v1/dispatch/liners',
+    { preHandler: [app.authenticate, requirePermission('BAG_READ')] },
+    async (_request, reply) => {
+      const liners = await prisma.linerSpec.findMany({
+        include: {
+          party: { select: { id: true, partyCode: true, name: true, city: true, pincode: true } },
+        },
+        orderBy: [{ party: { name: 'asc' } }, { weightGms: 'asc' }],
+      });
+      return reply.send({ liners });
+    }
+  );
+
+  app.patch(
+    '/api/v1/dispatch/liners/:id',
+    { preHandler: [app.authenticate, requirePermission('BAG_CONVERT')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = updateLinerBufferSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+
+      const existing = await prisma.linerSpec.findUnique({ where: { id } });
+      if (!existing) return reply.status(404).send({ error: 'Liner spec not found' });
+
+      const updated = await prisma.linerSpec.update({
+        where: { id },
+        data: {
+          orderBufferKg: parsed.data.orderBufferKg,
+          ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes || null } : {}),
+        },
+        include: {
+          party: { select: { id: true, partyCode: true, name: true, city: true, pincode: true } },
+        },
+      });
+
+      return reply.send({ liner: updated });
+    }
+  );
+}

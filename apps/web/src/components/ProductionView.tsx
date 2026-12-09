@@ -20,6 +20,7 @@ import {
   ErpSearchSelect,
   ErpSelect,
 } from './erp/ErpFormKit';
+import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 
 type ProdTab = 'overview' | 'new_job' | 'party_kp' | 'wastage';
 
@@ -122,12 +123,16 @@ export function ProductionView({ user }: { user: SessionUser }) {
 
   const canCreate = hasPermission(user, 'PRODUCTION_CREATE');
   const canVerify = hasPermission(user, 'PRODUCTION_VERIFY');
+  const partyKpJobs = jobs.filter((j) => j.jobType === 'PARTY_KP_LAMINATION' || j.jobType === 'LAMINATION_ON_KP');
+  const jobsPagination = usePagination(jobs, 25);
+  const kpPagination = usePagination(partyKpJobs, 25);
+  const wastagePagination = usePagination(wastages, 25);
 
   async function loadAll() {
     try {
       const [anaRes, jobsRes, wastRes] = await Promise.all([
         apiFetch<AnalyticsData>('/api/v1/production/analytics'),
-        apiFetch<{ jobs: ProductionJobRow[] }>('/api/v1/production/jobs'),
+        apiFetch<{ jobs: ProductionJobRow[] }>('/api/v1/production/jobs?limit=500'),
         apiFetch<{ wastages: WastageRow[] }>('/api/v1/production/wastages'),
       ]);
       setAnalytics(anaRes);
@@ -259,11 +264,9 @@ export function ProductionView({ user }: { user: SessionUser }) {
     }
   }
 
-  const partyKpJobs = jobs.filter((j) => j.jobType === 'PARTY_KP_LAMINATION' || j.jobType === 'LAMINATION_ON_KP');
-
   return (
-    <div className="space-y-5">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className={tab === 'new_job' ? 'space-y-5 pb-6' : 'h-full min-h-0 flex flex-col gap-4'}>
+      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { id: 'overview' as const, label: 'Production & Yield', sub: 'All Jobs & Machine Output', icon: Gauge, active: 'border-indigo-600 bg-indigo-50/70 text-indigo-900' },
           { id: 'new_job' as const, label: '+ Log Production Run', sub: 'Consume → Produce + Wastage', icon: Factory, active: 'border-emerald-600 bg-emerald-50/70 text-emerald-900' },
@@ -297,9 +300,9 @@ export function ProductionView({ user }: { user: SessionUser }) {
 
       {/* TAB 1: OVERVIEW */}
       {tab === 'overview' && (
-        <div className="space-y-5">
+        <div className="flex-1 min-h-0 flex flex-col gap-4">
           {analytics && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white rounded-2xl border border-slate-200/90 p-4">
                 <div className="text-xs text-slate-500">Total Production Runs</div>
                 <div className="text-xl font-bold tabular-nums mt-1">{analytics.summary.jobCount}</div>
@@ -325,81 +328,84 @@ export function ProductionView({ user }: { user: SessionUser }) {
             </div>
           )}
 
-          <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">Production &amp; Lamination Jobs ({jobs.length})</h3>
-              {canCreate && (
-                <button
-                  onClick={() => setTab('new_job')}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                >
-                  <Plus className="w-3.5 h-3.5" /> New Run
-                </button>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                    <th className="py-2.5 px-3 font-semibold">Job Code &amp; Date</th>
-                    <th className="py-2.5 px-3 font-semibold">Stage &amp; Machine</th>
-                    <th className="py-2.5 px-3 font-semibold">Job / Party</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Input (kg)</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Output (kg)</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Wastage</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Yield %</th>
-                    <th className="py-2.5 px-3 font-semibold">Status</th>
+          <ErpTableCard
+            pagination={jobsPagination}
+            itemLabel="production jobs"
+            header={
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">Production &amp; Lamination Jobs ({jobs.length})</h3>
+                {canCreate && (
+                  <button
+                    onClick={() => setTab('new_job')}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> New Run
+                  </button>
+                )}
+              </div>
+            }
+          >
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead className={ERP_STICKY_THEAD_CLS}>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <th className="py-2.5 px-3 font-semibold">Job Code &amp; Date</th>
+                  <th className="py-2.5 px-3 font-semibold">Stage &amp; Machine</th>
+                  <th className="py-2.5 px-3 font-semibold">Job / Party</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Input (kg)</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Output (kg)</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Wastage</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Yield %</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {jobsPagination.pagedItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-slate-400">
+                      Abhi koi production run log nahi hua hai. "+ Log Production Run" par click karke pehli job chalayein!
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {jobs.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-10 text-center text-slate-400">
-                        Abhi koi production run log nahi hua hai. "+ Log Production Run" par click karke pehli job chalayein!
+                ) : (
+                  jobsPagination.pagedItems.map((j) => (
+                    <tr key={j.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3">
+                        <div className="font-mono text-xs font-bold text-indigo-700">{j.jobCode}</div>
+                        <div className="text-[11px] text-slate-400">{j.jobDate.slice(0, 10)} • {j.shift}</div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-medium text-slate-900">{j.jobType.replace(/_/g, ' ')}</div>
+                        <div className="text-[11px] text-slate-500">{j.machineNo || '—'}</div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-medium text-slate-800">{j.jobName}</div>
+                        {j.party && <div className="text-[11px] text-sky-700">{j.party.name}</div>}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">{Number(j.totalInputKg).toLocaleString()}</td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 tabular-nums">{Number(j.totalOutputKg).toLocaleString()}</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-amber-700 tabular-nums">{Number(j.totalWastageKg).toLocaleString()} kg</td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">{j.yieldPercent}%</td>
+                      <td className="py-2.5 px-3">
+                        {j.status === 'VERIFIED' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-semibold">
+                            <BadgeCheck className="w-3 h-3" /> Verified
+                          </span>
+                        ) : canVerify ? (
+                          <button
+                            onClick={() => verifyJob(j.id)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold"
+                          >
+                            Verify
+                          </button>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">Completed</span>
+                        )}
                       </td>
                     </tr>
-                  ) : (
-                    jobs.map((j) => (
-                      <tr key={j.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono text-xs font-bold text-indigo-700">{j.jobCode}</div>
-                          <div className="text-[11px] text-slate-400">{j.jobDate.slice(0, 10)} • {j.shift}</div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-900">{j.jobType.replace(/_/g, ' ')}</div>
-                          <div className="text-[11px] text-slate-500">{j.machineNo || '—'}</div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-800">{j.jobName}</div>
-                          {j.party && <div className="text-[11px] text-sky-700">{j.party.name}</div>}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">{Number(j.totalInputKg).toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 tabular-nums">{Number(j.totalOutputKg).toLocaleString()}</td>
-                        <td className="py-2.5 px-3 text-right font-mono text-amber-700 tabular-nums">{Number(j.totalWastageKg).toLocaleString()} kg</td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">{j.yieldPercent}%</td>
-                        <td className="py-2.5 px-3">
-                          {j.status === 'VERIFIED' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-semibold">
-                              <BadgeCheck className="w-3 h-3" /> Verified
-                            </span>
-                          ) : canVerify ? (
-                            <button
-                              onClick={() => verifyJob(j.id)}
-                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold"
-                            >
-                              Verify
-                            </button>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">Completed</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </ErpTableCard>
         </div>
       )}
 
@@ -713,65 +719,68 @@ export function ProductionView({ user }: { user: SessionUser }) {
 
       {/* TAB 3: PARTY KP */}
       {tab === 'party_kp' && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Party Kraft Paper (KP) Lamination Jobwork</h3>
-              <p className="text-xs text-slate-500">Covers "Laminated Fabric With Party KP" &amp; "Lamination On KP" modules</p>
+        <ErpTableCard
+          pagination={kpPagination}
+          itemLabel="party KP jobs"
+          header={
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Party Kraft Paper (KP) Lamination Jobwork ({partyKpJobs.length})</h3>
+                <p className="text-xs text-slate-500">Covers "Laminated Fabric With Party KP" &amp; "Lamination On KP" modules</p>
+              </div>
+              {canCreate && (
+                <button
+                  onClick={() => {
+                    setJobType('PARTY_KP_LAMINATION');
+                    setTab('new_job');
+                  }}
+                  className="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold"
+                >
+                  + New Party KP Run
+                </button>
+              )}
             </div>
-            {canCreate && (
-              <button
-                onClick={() => {
-                  setJobType('PARTY_KP_LAMINATION');
-                  setTab('new_job');
-                }}
-                className="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold"
-              >
-                + New Party KP Run
-              </button>
-            )}
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b text-xs text-slate-500">
-                  <th className="py-2.5 px-3 font-semibold">Job Code</th>
-                  <th className="py-2.5 px-3 font-semibold">Party &amp; Job Name</th>
-                  <th className="py-2.5 px-3 font-semibold">Type</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Input Kg</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Output Kg</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Yield %</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {partyKpJobs.length === 0 ? (
-                  <tr><td colSpan={6} className="py-8 text-center text-slate-400">No Party KP jobwork runs logged yet.</td></tr>
-                ) : (
-                  partyKpJobs.map((j) => (
-                    <tr key={j.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono text-xs font-bold text-sky-700">{j.jobCode}</td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-slate-900">{j.party?.name || 'Walk-in Party'}</div>
-                        <div className="text-[11px] text-slate-500">{j.jobName}</div>
-                      </td>
-                      <td className="py-2.5 px-3 text-xs">{j.jobType.replace(/_/g, ' ')}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{j.totalInputKg} kg</td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">{j.totalOutputKg} kg</td>
-                      <td className="py-2.5 px-3 text-right font-mono">{j.yieldPercent}%</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+          }
+        >
+          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead className={ERP_STICKY_THEAD_CLS}>
+              <tr className="bg-slate-50 border-b text-xs text-slate-500">
+                <th className="py-2.5 px-3 font-semibold">Job Code</th>
+                <th className="py-2.5 px-3 font-semibold">Party &amp; Job Name</th>
+                <th className="py-2.5 px-3 font-semibold">Type</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Input Kg</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Output Kg</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Yield %</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {kpPagination.pagedItems.length === 0 ? (
+                <tr><td colSpan={6} className="py-8 text-center text-slate-400">No Party KP jobwork runs logged yet.</td></tr>
+              ) : (
+                kpPagination.pagedItems.map((j) => (
+                  <tr key={j.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-mono text-xs font-bold text-sky-700">{j.jobCode}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-slate-900">{j.party?.name || 'Walk-in Party'}</div>
+                      <div className="text-[11px] text-slate-500">{j.jobName}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-xs">{j.jobType.replace(/_/g, ' ')}</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{j.totalInputKg} kg</td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">{j.totalOutputKg} kg</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{j.yieldPercent}%</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </ErpTableCard>
       )}
 
       {/* TAB 4: WASTAGE */}
       {tab === 'wastage' && (
-        <div className="space-y-4">
+        <div className="flex-1 min-h-0 flex flex-col gap-4">
           {analytics && analytics.wastageByType.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {analytics.wastageByType.map((w) => (
                 <div key={w.wastageType} className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-1">
                   <div className="text-xs font-bold text-amber-800">{w.wastageType.replace(/_/g, ' ')}</div>
@@ -782,46 +791,51 @@ export function ProductionView({ user }: { user: SessionUser }) {
             </div>
           )}
 
-          <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-            <div className="px-4 py-3 border-b text-sm font-bold text-slate-900">Wastage &amp; Scrap Register</div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b text-xs text-slate-500">
-                    <th className="py-2.5 px-3 font-semibold">Date &amp; Job</th>
-                    <th className="py-2.5 px-3 font-semibold">Wastage Type</th>
-                    <th className="py-2.5 px-3 font-semibold">Scrap Roll No</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Weight (kg)</th>
-                    <th className="py-2.5 px-3 font-semibold">Reprocessable</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {wastages.length === 0 ? (
-                    <tr><td colSpan={5} className="py-8 text-center text-slate-400">No wastage entries logged yet.</td></tr>
-                  ) : (
-                    wastages.map((w) => (
-                      <tr key={w.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono text-xs font-bold text-slate-800">{w.job.jobCode}</div>
-                          <div className="text-[11px] text-slate-500">{w.job.jobDate.slice(0, 10)} • {w.job.jobName}</div>
-                        </td>
-                        <td className="py-2.5 px-3 text-xs font-semibold text-amber-800">{w.wastageType}</td>
-                        <td className="py-2.5 px-3 font-mono text-xs">{w.stockUnit?.rollNo || '—'}</td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">{Number(w.kg).toLocaleString()} kg</td>
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                            w.reprocessable ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
-                          }`}>
-                            {w.reprocessable ? 'Yes (Reprocess)' : 'Scrap'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <ErpTableCard
+            pagination={wastagePagination}
+            itemLabel="wastage entries"
+            header={
+              <div className="px-4 py-3 border-b text-sm font-bold text-slate-900">
+                Wastage &amp; Scrap Register ({wastages.length})
+              </div>
+            }
+          >
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead className={ERP_STICKY_THEAD_CLS}>
+                <tr className="bg-slate-50 border-b text-xs text-slate-500">
+                  <th className="py-2.5 px-3 font-semibold">Date &amp; Job</th>
+                  <th className="py-2.5 px-3 font-semibold">Wastage Type</th>
+                  <th className="py-2.5 px-3 font-semibold">Scrap Roll No</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Weight (kg)</th>
+                  <th className="py-2.5 px-3 font-semibold">Reprocessable</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {wastagePagination.pagedItems.length === 0 ? (
+                  <tr><td colSpan={5} className="py-8 text-center text-slate-400">No wastage entries logged yet.</td></tr>
+                ) : (
+                  wastagePagination.pagedItems.map((w) => (
+                    <tr key={w.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3">
+                        <div className="font-mono text-xs font-bold text-slate-800">{w.job.jobCode}</div>
+                        <div className="text-[11px] text-slate-500">{w.job.jobDate.slice(0, 10)} • {w.job.jobName}</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs font-semibold text-amber-800">{w.wastageType}</td>
+                      <td className="py-2.5 px-3 font-mono text-xs">{w.stockUnit?.rollNo || '—'}</td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">{Number(w.kg).toLocaleString()} kg</td>
+                      <td className="py-2.5 px-3">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          w.reprocessable ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {w.reprocessable ? 'Yes (Reprocess)' : 'Scrap'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </ErpTableCard>
         </div>
       )}
     </div>

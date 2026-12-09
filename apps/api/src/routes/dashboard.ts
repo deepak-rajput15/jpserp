@@ -1,8 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../lib/prisma.js';
+import { requirePermission } from '../plugins/auth.js';
 
 export async function dashboardRoutes(app: FastifyInstance) {
-  app.get('/api/v1/dashboard/summary', { preHandler: [app.authenticate] }, async (_request, reply) => {
+  app.get(
+    '/api/v1/dashboard/summary',
+    { preHandler: [app.authenticate, requirePermission('OVERVIEW_VIEW')] },
+    async (_request, reply) => {
     const [
       totalItems,
       totalParties,

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {
+  DEPARTMENT_LABELS,
   approveAmendPoSchema,
   canUserViewRates,
   createPoSchema,
@@ -9,6 +10,7 @@ import {
 import type { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { notifyTier1ForPoApproval, notifyTier2ForPoSend } from '../lib/notifications.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
 type PoLineInput = z.infer<typeof poLineInputSchema>;
@@ -166,9 +168,9 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
               contacts: { select: { name: true, phone: true, email: true } },
             },
           },
-          requestedBy: { select: { empCode: true, name: true, tier: true } },
-          approvedBy: { select: { empCode: true, name: true } },
-          sentBy: { select: { empCode: true, name: true } },
+          requestedBy: { select: { empCode: true, name: true, tier: true, avatarUrl: true } },
+          approvedBy: { select: { empCode: true, name: true, avatarUrl: true } },
+          sentBy: { select: { empCode: true, name: true, avatarUrl: true } },
           items: {
             orderBy: { sNo: 'asc' },
             include: { item: { select: { id: true, skuCode: true, displayName: true } } },
@@ -178,7 +180,7 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
             include: {
               poItem: { select: { sNo: true, descriptionOverride: true, item: { select: { displayName: true } } } },
               stockUnit: { select: { rollNo: true, remainingNetKg: true } },
-              receivedBy: { select: { empCode: true, name: true } },
+              receivedBy: { select: { empCode: true, name: true, avatarUrl: true } },
             },
           },
         },
@@ -316,6 +318,15 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         after: { poNumber: po.poNumber, dept: po.concernedDepartment, status: po.status },
       });
 
+      await notifyTier1ForPoApproval({
+        poId: po.id,
+        poNumber: po.poNumber,
+        supplierName: po.supplier.name,
+        deptLabel: DEPARTMENT_LABELS[po.concernedDepartment],
+        itemCount: po.items.length,
+        actorUserId: request.user.userId,
+      });
+
       return replyWithRateMask(reply, request.user, { purchaseOrder: po });
     }
   );
@@ -416,6 +427,15 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         entityId: id,
         before: { status: existing.status },
         after: { status: updated.status, amendmentNote: updated.amendmentNote },
+      });
+
+      await notifyTier2ForPoSend({
+        poId: updated.id,
+        poNumber: updated.poNumber,
+        supplierName: updated.supplier.name,
+        amendmentNote: updated.amendmentNote,
+        requestedById: existing.requestedById,
+        actorUserId: request.user.userId,
       });
 
       return reply.send({ purchaseOrder: updated });

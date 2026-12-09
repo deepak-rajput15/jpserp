@@ -152,7 +152,7 @@ export function CompanySettingsView({ user }: { user: SessionUser }) {
       {!canEdit && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
           <Lock className="w-4 h-4 shrink-0" />
-          Only Tier 1 (Owner) can modify Company Legal Details, GSTIN, or PO Terms.
+          Only Owner / Super Admin can modify Company Legal Details, GSTIN, or PO Terms.
         </div>
       )}
 

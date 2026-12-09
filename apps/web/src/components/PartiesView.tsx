@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { hasPermission } from '@jps/shared';
+import { formatRoleTier, hasPermission } from '@jps/shared';
 import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, X } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpField, ErpInput } from './erp/ErpFormKit';
+import { ErpPagination, usePagination } from './erp/ErpTableKit';
 
 interface Party {
   id: string;
@@ -166,15 +167,19 @@ export function PartiesView({ user }: { user: SessionUser }) {
         return hay.includes(qLower);
       })
     : parties;
+  const partiesPagination = usePagination(visibleParties, 12);
 
   return (
-    <div className="space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="h-full min-h-0 flex flex-col gap-4">
+      <div className="shrink-0 bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
           {['ALL', 'VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'].map((r) => (
             <button
               key={r}
-              onClick={() => setRoleFilter(r)}
+              onClick={() => {
+                setRoleFilter(r);
+                partiesPagination.resetPage();
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
                 roleFilter === r ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
@@ -189,7 +194,10 @@ export function PartiesView({ user }: { user: SessionUser }) {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                partiesPagination.resetPage();
+              }}
               placeholder="Search name, code, city, PIN, GST..."
               className="h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs w-60 focus:outline-none focus:border-indigo-500 focus:bg-white"
             />
@@ -206,59 +214,72 @@ export function PartiesView({ user }: { user: SessionUser }) {
         </div>
       </div>
 
-      {error && <div className="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{error}</div>}
+      {error && <div className="shrink-0 p-3 rounded-lg bg-red-50 text-red-700 text-xs">{error}</div>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Party List */}
-        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 content-start">
-          {visibleParties.map((p) => {
-            const primaryContact = p.contacts.find((c) => c.isPrimary) || p.contacts[0];
-            const loc = [p.city, p.state, p.pincode].filter(Boolean).join(', ');
-            return (
-              <button
-                key={p.id}
-                onClick={() => setSelected(p)}
-                className={`text-left bg-white rounded-xl border p-4 transition-colors ${
-                  selected?.id === p.id ? 'border-indigo-500 ring-2 ring-indigo-100' : 'border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-mono text-indigo-600">{p.partyCode}</div>
-                    <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
-                  </div>
-                  <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
-                </div>
-                <div className="flex flex-wrap gap-1 mt-2">
-                  {p.roles.map((r) => (
-                    <span key={r} className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700">
-                      {r}
-                    </span>
-                  ))}
-                  {p.linerSpecs.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700">
-                      {p.linerSpecs.length} Liner Specs
-                    </span>
-                  )}
-                </div>
-                <div className="mt-2.5 space-y-0.5 text-[11px] text-slate-500">
-                  {loc && <div className="truncate">{loc}</div>}
-                  {p.gstin && <div className="font-mono text-slate-600">GSTIN: {p.gstin}</div>}
-                  {(primaryContact || p.email) && (
-                    <div className="truncate text-slate-600">
-                      {primaryContact ? `${primaryContact.name} (${primaryContact.phone})` : ''}
-                      {primaryContact && p.email ? ' • ' : ''}
-                      {p.email || ''}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Party List (Fixed Header + Scrollable Grid + Pinned Pagination) */}
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 min-h-[240px] flex flex-col overflow-hidden">
+          <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <span className="font-bold text-slate-800">Party Directory ({visibleParties.length})</span>
+            <span>Click any party to view contacts, liners &amp; rate card</span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 content-start">
+            {partiesPagination.pagedItems.length === 0 ? (
+              <div className="sm:col-span-2 py-12 text-center text-xs text-slate-400">
+                No parties match current filters.
+              </div>
+            ) : (
+              partiesPagination.pagedItems.map((p) => {
+                const primaryContact = p.contacts.find((c) => c.isPrimary) || p.contacts[0];
+                const loc = [p.city, p.state, p.pincode].filter(Boolean).join(', ');
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => setSelected(p)}
+                    className={`text-left bg-white rounded-xl border p-4 transition-colors ${
+                      selected?.id === p.id ? 'border-indigo-500 ring-2 ring-indigo-100' : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono text-indigo-600">{p.partyCode}</div>
+                        <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
+                      </div>
+                      <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
                     </div>
-                  )}
-                </div>
-              </button>
-            );
-          })}
+                    <div className="flex flex-wrap gap-1 mt-2">
+                      {p.roles.map((r) => (
+                        <span key={r} className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700">
+                          {r}
+                        </span>
+                      ))}
+                      {p.linerSpecs.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700">
+                          {p.linerSpecs.length} Liner Specs
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2.5 space-y-0.5 text-[11px] text-slate-500">
+                      {loc && <div className="truncate">{loc}</div>}
+                      {p.gstin && <div className="font-mono text-slate-600">GSTIN: {p.gstin}</div>}
+                      {(primaryContact || p.email) && (
+                        <div className="truncate text-slate-600">
+                          {primaryContact ? `${primaryContact.name} (${primaryContact.phone})` : ''}
+                          {primaryContact && p.email ? ' • ' : ''}
+                          {p.email || ''}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+          <ErpPagination pagination={partiesPagination} pageSizeOptions={[12, 24, 48, 96]} itemLabel="parties" />
         </div>
 
-        {/* Detail Panel */}
-        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4 h-fit">
+        {/* Detail Panel (Independently Scrollable) */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-4 overflow-y-auto min-h-[240px]">
           {!selected ? (
             <div className="py-12 text-center text-xs text-slate-400">
               Kisi Vendor ya Customer par click karke details, Liner specs &amp; Rates dekhein.
@@ -360,7 +381,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
                 </div>
                 {!user.effectiveCanViewRates ? (
                   <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                    Rate visibility is restricted for {user.tier} ({user.departmentCode}).
+                    Rate visibility is restricted for {formatRoleTier(user.tier)}.
                   </div>
                 ) : selected.vendorRates.length === 0 ? (
                   <div className="text-xs text-slate-400">No item rates mapped yet.</div>

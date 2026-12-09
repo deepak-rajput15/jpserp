@@ -210,17 +210,17 @@ export function DashboardCharts({
         </div>
       </div>
 
-      {/* Chart 5: 3-Tier Staff & RBAC Distribution */}
+      {/* Chart 5: Staff Role Distribution */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-3">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">3-Tier RBAC User Distribution</h3>
-          <p className="text-xs text-slate-500">Active onboarded accounts per security tier</p>
+          <h3 className="text-sm font-bold text-slate-900">Staff Role Distribution</h3>
+          <p className="text-xs text-slate-500">Active onboarded accounts by factory role</p>
         </div>
         <div className="grid grid-cols-3 gap-3 pt-2">
           {[
-            { tier: 'TIER_1', label: 'Tier 1 Owner', color: 'bg-indigo-600', light: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-            { tier: 'TIER_2', label: 'Tier 2 Managers', color: 'bg-emerald-500', light: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-            { tier: 'TIER_3', label: 'Tier 3 Operators', color: 'bg-amber-500', light: 'bg-amber-50 text-amber-700 border-amber-200' },
+            { tier: 'TIER_1', label: 'Owner / Admin', color: 'bg-indigo-600', light: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+            { tier: 'TIER_2', label: 'Managers', color: 'bg-emerald-500', light: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+            { tier: 'TIER_3', label: 'Operators', color: 'bg-amber-500', light: 'bg-amber-50 text-amber-700 border-amber-200' },
           ].map((t) => {
             const cnt = staffByTier.find((s) => s.tier === t.tier)?.count ?? 0;
             const maxCnt = Math.max(...staffByTier.map((s) => s.count), 1);

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { createProductionJobSchema, type DepartmentCode } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { notifyManagersStockUpdate } from '../lib/notifications.js';
 import { requirePermission } from '../plugins/auth.js';
 
 const JOB_DEPT_MAP: Record<string, DepartmentCode> = {
@@ -99,7 +100,7 @@ export async function productionRoutes(app: FastifyInstance) {
         q?: string;
         limit?: string;
       };
-      const take = Math.min(Number(limit ?? 100) || 100, 300);
+      const take = Math.min(Number(limit ?? 100) || 100, 1000);
       const search = q?.trim();
 
       const jobs = await prisma.productionJob.findMany({
@@ -123,8 +124,8 @@ export async function productionRoutes(app: FastifyInstance) {
         },
         include: {
           party: { select: { id: true, name: true, partyCode: true } },
-          createdBy: { select: { empCode: true, name: true } },
-          verifiedBy: { select: { empCode: true, name: true } },
+          createdBy: { select: { empCode: true, name: true, avatarUrl: true } },
+          verifiedBy: { select: { empCode: true, name: true, avatarUrl: true } },
           inputs: {
             include: {
               item: { select: { skuCode: true, displayName: true } },
@@ -521,6 +522,19 @@ export async function productionRoutes(app: FastifyInstance) {
           wastageKg: Number(txResult.job.totalWastageKg),
           yieldPercent: Number(txResult.job.yieldPercent),
         },
+      });
+
+      await notifyManagersStockUpdate({
+        kind: 'PRODUCTION',
+        entityId: txResult.job.id,
+        refCode: txResult.job.jobCode,
+        title: `Production Completed & Stock Updated (${txResult.job.jobCode})`,
+        message: `${txResult.job.jobName} (${txResult.job.jobType.replace(/_/g, ' ')}) consumed ${Number(
+          txResult.job.totalInputKg
+        )} kg and added ${Number(txResult.job.totalOutputKg)} kg (${txResult.job.outputs.length} roll/lot, Yield ${Number(
+          txResult.job.yieldPercent
+        )}%) to inventory.`,
+        actorUserId: request.user.userId,
       });
 
       return reply.status(201).send({ job: txResult.job });

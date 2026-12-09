@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
-import { createStaffSchema, updateStaffSchema } from '@jps/shared';
+import { createStaffSchema, getEffectiveModules, updateStaffSchema } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
 import { requirePermission } from '../plugins/auth.js';
@@ -34,11 +34,18 @@ export async function staffRoutes(app: FastifyInstance) {
           name: u.name,
           phone: u.phone,
           email: u.email,
+          designation: u.designation,
+          avatarUrl: u.avatarUrl,
           tier: u.tier,
           departmentCode: u.department.code,
           departmentName: u.department.name,
           canViewRates: u.canViewRates,
           allowedModules: u.allowedModules,
+          effectiveModules: getEffectiveModules({
+            tier: u.tier,
+            departmentCode: u.department.code,
+            allowedModules: u.allowedModules,
+          }),
           isActive: u.isActive,
           createdAt: u.createdAt,
         })),
@@ -104,6 +111,12 @@ export async function staffRoutes(app: FastifyInstance) {
           departmentCode: created.department.code,
           departmentName: created.department.name,
           canViewRates: created.canViewRates,
+          allowedModules: created.allowedModules,
+          effectiveModules: getEffectiveModules({
+            tier: created.tier,
+            departmentCode: created.department.code,
+            allowedModules: created.allowedModules,
+          }),
           isActive: created.isActive,
         },
       });
@@ -172,6 +185,12 @@ export async function staffRoutes(app: FastifyInstance) {
           departmentCode: updated.department.code,
           departmentName: updated.department.name,
           canViewRates: updated.canViewRates,
+          allowedModules: updated.allowedModules,
+          effectiveModules: getEffectiveModules({
+            tier: updated.tier,
+            departmentCode: updated.department.code,
+            allowedModules: updated.allowedModules,
+          }),
           isActive: updated.isActive,
         },
       });

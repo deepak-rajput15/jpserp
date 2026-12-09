@@ -15,6 +15,16 @@ export const loginSchema = z.object({
   password: z.string().min(4, 'Password required'),
 });
 
+export const erpModuleSchema = z.enum([
+  'OVERVIEW',
+  'MASTERS',
+  'PROCUREMENT',
+  'STORE',
+  'PRODUCTION',
+  'DISPATCH',
+  'ADMIN',
+]);
+
 export const createStaffSchema = z.object({
   empCode: z.string().min(2).max(20).trim().toUpperCase(),
   name: z.string().min(2).max(100).trim(),
@@ -24,7 +34,7 @@ export const createStaffSchema = z.object({
   tier: roleTierSchema,
   departmentCode: departmentCodeSchema,
   canViewRates: z.boolean().default(false),
-  allowedModules: z.array(z.string()).default([]),
+  allowedModules: z.array(erpModuleSchema).default([]),
 });
 
 export const updateStaffSchema = z.object({
@@ -34,7 +44,7 @@ export const updateStaffSchema = z.object({
   tier: roleTierSchema.optional(),
   departmentCode: departmentCodeSchema.optional(),
   canViewRates: z.boolean().optional(),
-  allowedModules: z.array(z.string()).optional(),
+  allowedModules: z.array(erpModuleSchema).optional(),
   isActive: z.boolean().optional(),
   resetPassword: z.string().min(6).max(100).optional(),
 });
@@ -78,6 +88,8 @@ export const createItemSchema = z.object({
   categoryCode: z.string().min(2),
   skuCode: z.string().min(2).max(80).trim().toUpperCase().optional(),
   displayName: z.string().min(2).max(200).trim(),
+  aliases: z.array(z.string().trim().min(1).max(120)).max(20).optional().default([]),
+  vendorId: z.string().uuid().optional().nullable(),
   baseUom: z.string().min(1).max(20).default('KG'),
   secondaryUom: z.string().max(20).optional().nullable(),
   minStockAlert: z.number().min(0).default(0),
@@ -89,6 +101,11 @@ export const createItemSchema = z.object({
       netKg: z.number().min(0).default(0),
       mtr: z.number().min(0).default(0),
       nosRolls: z.number().int().min(0).default(0),
+      vendorId: z.string().uuid().optional().nullable(),
+      challanNo: z.string().max(60).trim().optional().or(z.literal('')),
+      inwardDate: z.string().optional(),
+      ratePerKg: z.number().nonnegative().optional().nullable(),
+      packingDesc: z.string().max(60).trim().optional(),
     })
     .optional(),
 });
@@ -286,6 +303,134 @@ export const receivePoSchema = z.object({
   coreKg: z.number().min(0).default(0),
   rollNo: z.string().max(80).trim().optional().or(z.literal('')),
   remark: z.string().max(200).optional(),
+});
+
+// ---- MODULE 5: CUTTING, STITCHING, FINISHED BAGS & DISPATCH ----
+
+export const bagStageSchema = z.enum([
+  'CUTTING',
+  'STITCHING_LINER',
+  'POUCH_MAKING',
+  'BALE_PACKING',
+]);
+
+export const createBagConversionSchema = z.object({
+  runDate: z.string().optional(),
+  stage: bagStageSchema,
+  shift: z.enum(['DAY', 'NIGHT']).default('DAY'),
+  machineNo: z.string().max(40).trim().optional().or(z.literal('')),
+  jobName: z.string().min(1, 'Job / Brand Name required').max(120).trim(),
+  partyId: z.string().uuid().optional().nullable(),
+  fgItemId: z.string().uuid('Finished Bag SKU required'),
+  baleNo: z.string().max(80).trim().optional().or(z.literal('')),
+  outputBagPcs: z.number().int().positive('Bag Qty (PCS) must be > 0'),
+  outputBales: z.number().int().positive('Bales / Bundles must be > 0').default(1),
+  outputGrossKg: z.number().positive('Output Gross Kg must be > 0'),
+  outputTareKg: z.number().min(0).default(0),
+  wastageKg: z.number().min(0).default(0),
+  wastageType: wastageTypeSchema.optional(),
+  remarks: z.string().max(300).optional().or(z.literal('')),
+  inputs: z
+    .array(
+      z.object({
+        stockUnitId: z.string().uuid(),
+        consumeKg: z.number().positive('Consume Kg must be > 0'),
+        consumeMtr: z.number().min(0).default(0),
+        consumeNos: z.number().int().min(0).default(0),
+      })
+    )
+    .min(1, 'At least one input fabric roll / consumable is required'),
+});
+
+export const createDispatchChallanSchema = z.object({
+  challanNumber: z.string().max(40).trim().toUpperCase().optional().or(z.literal('')),
+  dispatchDate: z.string().optional(),
+  customerId: z.string().uuid('Customer party required'),
+  transporterName: z.string().max(120).trim().optional().or(z.literal('')),
+  vehicleNo: z.string().max(32).trim().toUpperCase().optional().or(z.literal('')),
+  lrNo: z.string().max(60).trim().optional().or(z.literal('')),
+  ewayBillNo: z.string().max(60).trim().optional().or(z.literal('')),
+  freightTerms: z.string().max(100).trim().optional().or(z.literal('')),
+  remarks: z.string().max(300).optional().or(z.literal('')),
+  items: z
+    .array(
+      z.object({
+        stockUnitId: z.string().uuid('Bag Lot / Bale required'),
+        qtyPcs: z.number().int().positive('Dispatch PCS must be > 0'),
+        qtyBales: z.number().int().positive('Bales must be > 0').default(1),
+        netKg: z.number().positive('Dispatch Net Kg must be > 0'),
+        ratePerPc: z.number().nonnegative().optional().nullable(),
+      })
+    )
+    .min(1, 'At least one Finished Bag lot is required for dispatch'),
+});
+
+export const updateLinerBufferSchema = z.object({
+  orderBufferKg: z.number().min(0),
+  notes: z.string().max(250).trim().optional().or(z.literal('')),
+});
+
+// ---- MODULE 6: TICKETING & WORKFLOW NOTIFICATIONS ----
+
+export const ticketCategorySchema = z.enum([
+  'PO_APPROVAL',
+  'STOCK_MISMATCH',
+  'PRODUCTION_ISSUE',
+  'QUALITY_HOLD',
+  'DISPATCH_URGENT',
+  'GENERAL',
+]);
+
+export const ticketPrioritySchema = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+export const ticketStatusSchema = z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']);
+
+export const createTicketSchema = z.object({
+  title: z.string().min(3, 'Ticket subject required').max(140).trim(),
+  description: z.string().min(3, 'Describe issue or request').max(1500).trim(),
+  category: ticketCategorySchema.default('GENERAL'),
+  priority: ticketPrioritySchema.default('MEDIUM'),
+  targetDepartment: departmentCodeSchema.optional().nullable(),
+  assignedToId: z.string().uuid().optional().nullable(),
+  relatedRefCode: z.string().max(80).trim().optional().or(z.literal('')),
+});
+
+export const updateTicketSchema = z.object({
+  status: ticketStatusSchema.optional(),
+  priority: ticketPrioritySchema.optional(),
+  assignedToId: z.string().uuid().optional().nullable(),
+  resolutionNote: z.string().max(600).trim().optional().or(z.literal('')),
+});
+
+export const createTicketCommentSchema = z.object({
+  message: z.string().min(1, 'Comment cannot be empty').max(1000).trim(),
+});
+
+// ---- USER PROFILE & AVATAR ----
+
+const AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+export const updateMyAvatarSchema = z.object({
+  avatarUrl: z
+    .string()
+    .max(450000, 'Profile image too large (max ~320KB compressed)')
+    .refine(
+      (val) => val === '' || /^https?:\/\//i.test(val) || AVATAR_DATA_URL_RE.test(val),
+      'Only JPG, PNG, WEBP, GIF images or HTTP URLs are supported'
+    )
+    .nullable(),
+});
+
+export const updateMyProfileSchema = z.object({
+  name: z.string().min(2, 'Full name required').max(100).trim(),
+  email: z.string().email('Invalid email').max(120).trim().optional().or(z.literal('')).nullable(),
+  designation: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  bio: z.string().max(400).trim().optional().or(z.literal('')).nullable(),
+  emergencyContact: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  address: z.string().max(250).trim().optional().or(z.literal('')).nullable(),
+  dob: z.string().max(20).trim().optional().or(z.literal('')).nullable(),
+  bloodGroup: z.string().max(12).trim().optional().or(z.literal('')).nullable(),
+  joiningDate: z.string().max(20).trim().optional().or(z.literal('')).nullable(),
+  avatarUrl: updateMyAvatarSchema.shape.avatarUrl.optional(),
 });
 
 

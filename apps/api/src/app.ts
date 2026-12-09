@@ -10,6 +10,8 @@ import { inventoryRoutes } from './routes/inventory.js';
 import { productionRoutes } from './routes/production.js';
 import { purchaseOrderRoutes } from './routes/purchaseOrders.js';
 import { companyRoutes } from './routes/company.js';
+import { dispatchRoutes } from './routes/dispatch.js';
+import { ticketRoutes } from './routes/tickets.js';
 
 export async function buildApp() {
   const app = Fastify({ logger: false });
@@ -28,6 +30,8 @@ export async function buildApp() {
   await app.register(productionRoutes);
   await app.register(purchaseOrderRoutes);
   await app.register(companyRoutes);
+  await app.register(dispatchRoutes);
+  await app.register(ticketRoutes);
 
   return app;
 }

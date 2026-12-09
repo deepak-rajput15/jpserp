@@ -123,3 +123,64 @@ export function buildUnlamFabricSku(spec: ParsedUnlamFabricSpec): string {
   const f = spec.form === 'TUBE' ? 'T' : 'F';
   return `UF-${w}-${spec.polymer}${d}-${col}-${f}`;
 }
+
+export interface ParsedInkSpec {
+  manufacturer?: string;
+  inkSeries?: string;
+  inkType?: 'ARSR' | 'NON ARSR' | 'EXTRULAM' | 'MEDIUM' | 'HARDNER' | 'ADDITIVE';
+  colour?: string;
+  code?: string;
+}
+
+/**
+ * Parses invoice ink descriptions such as:
+ * - "XGL-0365 ARSR TR. YELLOW 260 PR-24"
+ * - "LAMITOP ARSR BLUE 800 R 15"
+ * - "XGL-0365 MEDIUM PR-24-D020"
+ */
+export function parseInkSpec(raw: string): ParsedInkSpec | null {
+  let s = raw.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (s.length < 3) return null;
+
+  const result: ParsedInkSpec = {};
+
+  for (const mfg of ['SAKATA', 'TOYO', 'UFLEX', 'HTI', 'HUBER', 'FLINT']) {
+    const re = new RegExp(`\\b${mfg}\\b`);
+    if (re.test(s)) {
+      result.manufacturer = mfg;
+      s = s.replace(re, '').replace(/\s+/g, ' ').trim();
+      break;
+    }
+  }
+
+  const seriesMatch = s.match(/^(XGL-\d+|XGS-\d+|XGL|XGS|LAMITOP|OP\s*MAX|FLEXTRUSION|GR\.?\s*BOPP\s*EXTRULAM)\b/);
+  if (seriesMatch) {
+    result.inkSeries = seriesMatch[1].replace(/\s+/g, ' ').trim();
+    s = s.slice(seriesMatch[0].length).trim();
+  }
+
+  const typeMatch = s.match(/\b(NON\s+ARSR|ARSR|EXTRULAM|MEDIUM|HARDNER|ADDITIVE)\b/);
+  if (typeMatch) {
+    result.inkType = typeMatch[1].replace(/\s+/g, ' ') as ParsedInkSpec['inkType'];
+    s = s.replace(typeMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  const codeMatch = s.match(/((?:PR-\d+(?:-[A-Z0-9]+)*|RE-\d+(?:-[A-Z0-9]+)*|R\s*-?\s*\d+|BRA\d+|M31F\d+))\s*$/);
+  if (codeMatch) {
+    result.code = codeMatch[1].replace(/\s+/g, ' ').trim();
+    s = s.slice(0, codeMatch.index).trim();
+  } else if (result.inkSeries) {
+    result.code = result.inkSeries;
+  }
+
+  if (s.length > 0) {
+    result.colour = s;
+  } else if (result.inkType === 'MEDIUM' || result.inkType === 'HARDNER' || result.inkType === 'ADDITIVE') {
+    result.colour = result.inkType;
+  }
+
+  if (!result.inkSeries && !result.inkType && !result.colour && !result.manufacturer) {
+    return null;
+  }
+  return result;
+}

@@ -3,9 +3,11 @@ import fastifyJwt from '@fastify/jwt';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   canUserViewRates,
+  hasModuleAccess,
   hasPermission,
   sanitizeRates,
   type DepartmentCode,
+  type ErpModuleCode,
   type Permission,
   type RoleTier,
 } from '@jps/shared';
@@ -18,6 +20,7 @@ export interface AuthUser {
   departmentId: string;
   departmentCode: DepartmentCode;
   canViewRates: boolean;
+  allowedModules?: string[];
 }
 
 declare module '@fastify/jwt' {
@@ -43,6 +46,24 @@ export function requirePermission(permission: Permission) {
         error: 'Forbidden: insufficient tier permissions',
         requiredPermission: permission,
         yourTier: user.tier,
+      });
+    }
+  };
+}
+
+export function requireModule(required: ErpModuleCode | ErpModuleCode[]) {
+  const mods = Array.isArray(required) ? required : [required];
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = request.user;
+    if (!user) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+    const ok = mods.some((m) => hasModuleAccess(user, m));
+    if (!ok) {
+      return reply.status(403).send({
+        error: 'Forbidden: module access restricted for your department/role',
+        requiredModules: mods,
+        yourDepartment: user.departmentCode,
       });
     }
   };

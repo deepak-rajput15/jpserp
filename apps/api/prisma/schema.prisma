@@ -83,6 +83,46 @@ enum PoPricingMode {
   BLANK
 }
 
+enum BagStage {
+  CUTTING
+  STITCHING_LINER
+  POUCH_MAKING
+  BALE_PACKING
+}
+
+enum NotificationType {
+  PO_APPROVAL_NEEDED
+  PO_APPROVED_TO_SEND
+  PO_RELEASED
+  PRODUCTION_STOCK_UPDATED
+  BAG_STOCK_UPDATED
+  TICKET_CREATED
+  TICKET_UPDATED
+}
+
+enum TicketCategory {
+  PO_APPROVAL
+  STOCK_MISMATCH
+  PRODUCTION_ISSUE
+  QUALITY_HOLD
+  DISPATCH_URGENT
+  GENERAL
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
 model Department {
   id          String         @id @default(uuid())
   code        DepartmentCode @unique
@@ -104,10 +144,18 @@ model User {
   tier           RoleTier       @default(TIER_3)
   departmentId   String         @map("department_id")
   department     Department     @relation(fields: [departmentId], references: [id])
-  canViewRates   Boolean        @default(false) @map("can_view_rates")
-  allowedModules String[]       @default([]) @map("allowed_modules")
-  isActive       Boolean        @default(true) @map("is_active")
-  createdAt      DateTime       @default(now()) @map("created_at")
+  canViewRates     Boolean          @default(false) @map("can_view_rates")
+  allowedModules   String[]         @default([]) @map("allowed_modules")
+  isActive         Boolean          @default(true) @map("is_active")
+  designation      String?
+  bio              String?
+  emergencyContact String?          @map("emergency_contact")
+  address          String?
+  dob              String?
+  bloodGroup       String?          @map("blood_group")
+  joiningDate      String?          @map("joining_date")
+  avatarUrl        String?          @map("avatar_url")
+  createdAt        DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime       @updatedAt @map("updated_at")
   auditLogs         AuditLog[]
   stockLedgers      StockLedger[]
@@ -117,6 +165,13 @@ model User {
   approvedPos       PurchaseOrder[] @relation("PoApprover")
   sentPos           PurchaseOrder[] @relation("PoSender")
   receivedPoGrns    PurchaseOrderReceipt[]
+  bagRuns           BagConversionRun[]
+  dispatches        DispatchChallan[]
+  notifications     Notification[]
+  triggeredAlerts   Notification[]         @relation("NotificationActor")
+  createdTickets    SupportTicket[]        @relation("TicketCreator")
+  assignedTickets   SupportTicket[]        @relation("TicketAssignee")
+  ticketComments    TicketComment[]
 
   @@index([tier, departmentId])
   @@map("users")
@@ -158,6 +213,8 @@ model Item {
   productionOutputs ProductionOutput[]
   productionWaste   ProductionWastage[]
   poItems           PurchaseOrderItem[]
+  bagRuns           BagConversionRun[]
+  dispatchItems     DispatchChallanItem[]
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
 
@@ -204,6 +261,8 @@ model Party {
   stockLedgers   StockLedger[]
   productionJobs ProductionJob[]
   purchaseOrders PurchaseOrder[]
+  bagRuns        BagConversionRun[]
+  dispatches     DispatchChallan[]
   createdAt    DateTime         @default(now()) @map("created_at")
   updatedAt   DateTime         @updatedAt @map("updated_at")
 
@@ -299,6 +358,9 @@ model StockUnit {
   productionOutputs ProductionOutput[]
   productionWaste   ProductionWastage[]
   poReceipts        PurchaseOrderReceipt[]
+  bagInputs         BagConversionInput[]
+  bagRunOutputs     BagConversionRun[]     @relation("BagRunOutputUnit")
+  dispatchItems     DispatchChallanItem[]
   createdAt      DateTime        @default(now()) @map("created_at")
   updatedAt      DateTime        @updatedAt @map("updated_at")
 
@@ -531,4 +593,152 @@ model PurchaseOrderReceipt {
   createdAt       DateTime          @default(now()) @map("created_at")
 
   @@map("purchase_order_receipts")
+}
+
+model BagConversionRun {
+  id               String               @id @default(uuid())
+  runCode          String               @unique @map("run_code")
+  runDate          DateTime             @default(now()) @map("run_date")
+  stage            BagStage
+  shift            String               @default("DAY")
+  machineNo        String?              @map("machine_no")
+  jobName          String               @map("job_name")
+  partyId          String?              @map("party_id")
+  party            Party?               @relation(fields: [partyId], references: [id])
+  fgItemId         String               @map("fg_item_id")
+  fgItem           Item                 @relation(fields: [fgItemId], references: [id])
+  fgStockUnitId    String?              @map("fg_stock_unit_id")
+  fgStockUnit      StockUnit?           @relation("BagRunOutputUnit", fields: [fgStockUnitId], references: [id])
+  totalConsumeKg   Decimal              @db.Decimal(12, 3) @map("total_consume_kg")
+  outputBagPcs     Int                  @map("output_bag_pcs")
+  outputBales      Int                  @default(1) @map("output_bales")
+  outputGrossKg    Decimal              @db.Decimal(12, 3) @map("output_gross_kg")
+  outputTareKg     Decimal              @default(0) @db.Decimal(12, 3) @map("output_tare_kg")
+  outputNetKg      Decimal              @db.Decimal(12, 3) @map("output_net_kg")
+  avgBagWeightGms  Decimal              @db.Decimal(8, 2) @map("avg_bag_weight_gms")
+  wastageKg        Decimal              @default(0) @db.Decimal(12, 3) @map("wastage_kg")
+  wastageType      String?              @map("wastage_type")
+  remarks          String?
+  createdById      String?              @map("created_by_id")
+  createdBy        User?                @relation(fields: [createdById], references: [id])
+  inputs           BagConversionInput[]
+  createdAt        DateTime             @default(now()) @map("created_at")
+
+  @@index([stage, runDate])
+  @@map("bag_conversion_runs")
+}
+
+model BagConversionInput {
+  id          String           @id @default(uuid())
+  runId       String           @map("run_id")
+  run         BagConversionRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stockUnitId String           @map("stock_unit_id")
+  stockUnit   StockUnit        @relation(fields: [stockUnitId], references: [id])
+  consumeKg   Decimal          @db.Decimal(12, 3) @map("consume_kg")
+  consumeMtr  Decimal          @default(0) @db.Decimal(12, 2) @map("consume_mtr")
+  consumeNos  Int              @default(0) @map("consume_nos")
+
+  @@map("bag_conversion_inputs")
+}
+
+model DispatchChallan {
+  id              String                @id @default(uuid())
+  challanNumber   String                @unique @map("challan_number")
+  dispatchDate    DateTime              @default(now()) @map("dispatch_date")
+  customerId      String                @map("customer_id")
+  customer        Party                 @relation(fields: [customerId], references: [id])
+  customerName    String                @map("customer_name")
+  customerGstin   String?               @map("customer_gstin")
+  customerAddress String?               @map("customer_address")
+  transporterName String?               @map("transporter_name")
+  vehicleNo       String?               @map("vehicle_no")
+  lrNo            String?               @map("lr_no")
+  ewayBillNo      String?               @map("eway_bill_no")
+  freightTerms    String?               @map("freight_terms")
+  totalPcs        Int                   @default(0) @map("total_pcs")
+  totalBales      Int                   @default(0) @map("total_bales")
+  totalNetKg      Decimal               @default(0) @db.Decimal(12, 3) @map("total_net_kg")
+  remarks         String?
+  dispatchedById  String?               @map("dispatched_by_id")
+  dispatchedBy    User?                 @relation(fields: [dispatchedById], references: [id])
+  items           DispatchChallanItem[]
+  createdAt       DateTime              @default(now()) @map("created_at")
+
+  @@index([dispatchDate])
+  @@map("dispatch_challans")
+}
+
+model DispatchChallanItem {
+  id          String          @id @default(uuid())
+  challanId   String          @map("challan_id")
+  challan     DispatchChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
+  sNo         Int             @map("s_no")
+  stockUnitId String          @map("stock_unit_id")
+  stockUnit   StockUnit       @relation(fields: [stockUnitId], references: [id])
+  itemId      String          @map("item_id")
+  item        Item            @relation(fields: [itemId], references: [id])
+  qtyPcs      Int             @map("qty_pcs")
+  qtyBales    Int             @default(1) @map("qty_bales")
+  netKg       Decimal         @db.Decimal(12, 3) @map("net_kg")
+  ratePerPc   Decimal?        @db.Decimal(12, 4) @map("rate_per_pc")
+
+  @@map("dispatch_challan_items")
+}
+
+model Notification {
+  id          String           @id @default(uuid())
+  userId      String           @map("user_id")
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        NotificationType
+  title       String
+  message     String
+  targetTab   String           @default("tickets") @map("target_tab")
+  entityType  String?          @map("entity_type")
+  entityId    String?          @map("entity_id")
+  refCode     String?          @map("ref_code")
+  isRead      Boolean          @default(false) @map("is_read")
+  readAt      DateTime?        @map("read_at")
+  createdById String?          @map("created_by_id")
+  createdBy   User?            @relation("NotificationActor", fields: [createdById], references: [id])
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model SupportTicket {
+  id               String          @id @default(uuid())
+  ticketNumber     String          @unique @map("ticket_number")
+  title            String
+  description      String
+  category         TicketCategory  @default(GENERAL)
+  priority         TicketPriority  @default(MEDIUM)
+  status           TicketStatus    @default(OPEN)
+  targetDepartment DepartmentCode? @map("target_department")
+  relatedRefCode   String?         @map("related_ref_code")
+  resolutionNote   String?         @map("resolution_note")
+  createdById      String          @map("created_by_id")
+  createdBy        User            @relation("TicketCreator", fields: [createdById], references: [id])
+  assignedToId     String?         @map("assigned_to_id")
+  assignedTo       User?           @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  resolvedAt       DateTime?       @map("resolved_at")
+  comments         TicketComment[]
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+
+  @@index([status, priority, createdAt])
+  @@map("support_tickets")
+}
+
+model TicketComment {
+  id        String        @id @default(uuid())
+  ticketId  String        @map("ticket_id")
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String        @map("author_id")
+  author    User          @relation(fields: [authorId], references: [id])
+  message   String
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  @@index([ticketId, createdAt])
+  @@map("ticket_comments")
 }

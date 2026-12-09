@@ -18,12 +18,51 @@ export const DEPARTMENT_LABELS: Record<DepartmentCode, string> = {
 };
 
 export const TIER_LABELS: Record<RoleTier, string> = {
-  TIER_1: 'Tier 1 — Owner / Super Admin',
-  TIER_2: 'Tier 2 — Department Manager / Supervisor',
-  TIER_3: 'Tier 3 — Floor / Store Operator',
+  TIER_1: 'Owner / Super Admin',
+  TIER_2: 'Department Manager / Supervisor',
+  TIER_3: 'Floor / Store Operator',
 };
 
+export const ROLE_DISPLAY_NAMES: Record<RoleTier, string> = {
+  TIER_1: 'Owner / Admin',
+  TIER_2: 'Dept Manager',
+  TIER_3: 'Operator',
+};
+
+export function formatRoleTier(tier: RoleTier | string): string {
+  if (tier === 'TIER_1' || tier === 'TIER_2' || tier === 'TIER_3') {
+    return ROLE_DISPLAY_NAMES[tier];
+  }
+  return String(tier);
+}
+
+export type ErpModuleCode =
+  | 'OVERVIEW'
+  | 'MASTERS'
+  | 'PROCUREMENT'
+  | 'STORE'
+  | 'PRODUCTION'
+  | 'DISPATCH'
+  | 'ADMIN';
+
+export const ERP_MODULES: ReadonlyArray<{
+  code: ErpModuleCode;
+  label: string;
+  description: string;
+}> = [
+  { code: 'OVERVIEW', label: 'Overview & Analytics', description: 'Factory KPIs, 21 KEY Summary & Stock Charts' },
+  { code: 'MASTERS', label: 'Master Data', description: 'Master Products Catalog & Vendors / Parties' },
+  { code: 'PROCUREMENT', label: 'Procurement (PO)', description: 'Purchase Orders, Approvals & Vendor Dispatch' },
+  { code: 'STORE', label: 'Store & Inventory', description: 'Live Stock, Inward GRN, Outward Issue & Roll Ledger' },
+  { code: 'PRODUCTION', label: 'Production & Wastage', description: 'Looms, Lamination, Party KP & Scrap Logs' },
+  { code: 'DISPATCH', label: 'Finishing & Dispatch', description: 'Bag Cutting, Stitching, Bales, Challan & Liner Tracker' },
+  { code: 'ADMIN', label: 'Admin & Settings', description: 'Staff RBAC & Company Buyer Profile' },
+];
+
+export const ALL_ERP_MODULE_CODES: ErpModuleCode[] = ERP_MODULES.map((m) => m.code);
+
 export type Permission =
+  | 'OVERVIEW_VIEW'
   | 'STAFF_MANAGE'
   | 'STAFF_VIEW_DEPT'
   | 'MASTER_READ'
@@ -50,10 +89,14 @@ export type Permission =
   | 'PO_APPROVE_AMEND'
   | 'PO_SEND'
   | 'PO_RECEIVE'
+  | 'BAG_READ'
+  | 'BAG_CONVERT'
+  | 'DISPATCH_CREATE'
   | 'COMPANY_SETTINGS_EDIT';
 
 const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
   TIER_1: [
+    'OVERVIEW_VIEW',
     'STAFF_MANAGE',
     'STAFF_VIEW_DEPT',
     'MASTER_READ',
@@ -80,9 +123,13 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'PO_APPROVE_AMEND',
     'PO_SEND',
     'PO_RECEIVE',
+    'BAG_READ',
+    'BAG_CONVERT',
+    'DISPATCH_CREATE',
     'COMPANY_SETTINGS_EDIT',
   ],
   TIER_2: [
+    'OVERVIEW_VIEW',
     'STAFF_VIEW_DEPT',
     'MASTER_READ',
     'MASTER_CREATE',
@@ -102,6 +149,9 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'PO_CREATE',
     'PO_SEND',
     'PO_RECEIVE',
+    'BAG_READ',
+    'BAG_CONVERT',
+    'DISPATCH_CREATE',
   ],
   TIER_3: [
     'MASTER_READ',
@@ -114,13 +164,87 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'PO_READ',
     'PO_CREATE',
     'PO_RECEIVE',
+    'BAG_READ',
+    'BAG_CONVERT',
+    'DISPATCH_CREATE',
   ],
+};
+
+const PERMISSION_REQUIRED_MODULE: Partial<Record<Permission, ErpModuleCode>> = {
+  OVERVIEW_VIEW: 'OVERVIEW',
+  MASTER_CREATE: 'MASTERS',
+  MASTER_EDIT: 'MASTERS',
+  MASTER_DELETE: 'MASTERS',
+  PARTY_CREATE: 'MASTERS',
+  PARTY_EDIT: 'MASTERS',
+  EDIT_OPENING_STOCK: 'MASTERS',
+  LOCK_OPENING_STOCK: 'MASTERS',
+  PO_READ: 'PROCUREMENT',
+  PO_CREATE: 'PROCUREMENT',
+  PO_APPROVE_AMEND: 'PROCUREMENT',
+  PO_SEND: 'PROCUREMENT',
+  PO_RECEIVE: 'PROCUREMENT',
+  INWARD_CREATE: 'STORE',
+  OUTWARD_CREATE: 'STORE',
+  STOCK_ADJUST: 'STORE',
+  PRODUCTION_READ: 'PRODUCTION',
+  PRODUCTION_CREATE: 'PRODUCTION',
+  PRODUCTION_VERIFY: 'PRODUCTION',
+  BAG_READ: 'DISPATCH',
+  BAG_CONVERT: 'DISPATCH',
+  DISPATCH_CREATE: 'DISPATCH',
+  STAFF_VIEW_DEPT: 'ADMIN',
+  STAFF_MANAGE: 'ADMIN',
+  AUDIT_VIEW_DEPT: 'ADMIN',
+  AUDIT_VIEW_ALL: 'ADMIN',
+  COMPANY_SETTINGS_EDIT: 'ADMIN',
 };
 
 export interface RbacSubject {
   tier: RoleTier;
   departmentCode: DepartmentCode;
   canViewRates: boolean;
+  allowedModules?: string[] | null;
+}
+
+export function getDefaultModulesForUser(
+  tier: RoleTier,
+  departmentCode: DepartmentCode
+): ErpModuleCode[] {
+  if (tier === 'TIER_1' || departmentCode === 'ACCOUNTS_ADMIN') {
+    return [...ALL_ERP_MODULE_CODES];
+  }
+  if (departmentCode === 'STORE') {
+    return ['STORE'];
+  }
+  if (departmentCode === 'DISPATCH' || departmentCode === 'CUTTING_STITCHING') {
+    return ['DISPATCH'];
+  }
+  return ['PRODUCTION'];
+}
+
+const VALID_MODULES_SET = new Set<string>(ALL_ERP_MODULE_CODES);
+
+export function getEffectiveModules(user: {
+  tier: RoleTier;
+  departmentCode: DepartmentCode;
+  allowedModules?: string[] | null;
+}): ErpModuleCode[] {
+  if (user.tier === 'TIER_1') {
+    return [...ALL_ERP_MODULE_CODES];
+  }
+  if (Array.isArray(user.allowedModules) && user.allowedModules.length > 0) {
+    const valid = user.allowedModules.filter((m): m is ErpModuleCode => VALID_MODULES_SET.has(m));
+    if (valid.length > 0) return valid;
+  }
+  return getDefaultModulesForUser(user.tier, user.departmentCode);
+}
+
+export function hasModuleAccess(
+  user: { tier: RoleTier; departmentCode: DepartmentCode; allowedModules?: string[] | null },
+  moduleCode: ErpModuleCode
+): boolean {
+  return getEffectiveModules(user).includes(moduleCode);
 }
 
 export function canUserViewRates(user: RbacSubject): boolean {
@@ -135,7 +259,14 @@ export function hasPermission(user: RbacSubject, permission: Permission): boolea
   if (permission === 'VIEW_RATES') {
     return canUserViewRates(user);
   }
-  return TIER_PERMISSIONS[user.tier].includes(permission);
+  if (!TIER_PERMISSIONS[user.tier].includes(permission)) {
+    return false;
+  }
+  const reqModule = PERMISSION_REQUIRED_MODULE[permission];
+  if (reqModule && !hasModuleAccess(user, reqModule)) {
+    return false;
+  }
+  return true;
 }
 
 const RATE_KEYS = new Set([
@@ -158,6 +289,8 @@ const RATE_KEYS = new Set([
   'subtotalAmount',
   'totalGstAmount',
   'grandTotal',
+  'ratePerPc',
+  'totalAmount',
 ]);
 
 /**

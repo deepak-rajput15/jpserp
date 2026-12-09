@@ -4,6 +4,7 @@ import {
   KEY_CATEGORIES,
   buildDefineSku,
   buildUnlamFabricSku,
+  canUserViewRates,
   createItemSchema,
   parseUnlamFabricSpec,
   updateItemSchema,
@@ -11,6 +12,17 @@ import {
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+
+function normalizeAliases(raw?: string[]): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((a) => a.trim().toUpperCase())
+        .filter((a) => a.length > 0)
+    )
+  ).slice(0, 20);
+}
 
 export async function masterRoutes(app: FastifyInstance) {
   // All 21 KEY categories with live item counts & opening net kg
@@ -69,8 +81,16 @@ export async function masterRoutes(app: FastifyInstance) {
         limit?: string;
       };
 
-      const limit = Math.min(Number(query.limit ?? 200) || 200, 500);
+      const limit = Math.min(Number(query.limit ?? 200) || 200, 2000);
       const q = query.q?.trim();
+      const aliasMatchRows = q
+        ? await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM items
+            WHERE is_active = true
+              AND array_to_string(aliases, ' ') ILIKE ${`%${q}%`}
+          `
+        : [];
+      const aliasMatchIds = aliasMatchRows.map((r) => r.id);
 
       const items = await prisma.item.findMany({
         where: {
@@ -82,7 +102,7 @@ export async function masterRoutes(app: FastifyInstance) {
                 OR: [
                   { displayName: { contains: q, mode: 'insensitive' } },
                   { skuCode: { contains: q, mode: 'insensitive' } },
-                  { aliases: { has: q.toUpperCase() } },
+                  ...(aliasMatchIds.length > 0 ? [{ id: { in: aliasMatchIds } }] : []),
                 ],
               }
             : {}),
@@ -140,12 +160,23 @@ export async function masterRoutes(app: FastifyInstance) {
         return reply.status(409).send({ error: `SKU already exists: ${skuCode}` });
       }
 
+      const aliases = normalizeAliases(d.aliases);
+      const canRates = canUserViewRates(request.user);
+      const resolvedVendorId = d.vendorId || d.openingStock?.vendorId || null;
+      const rateNum =
+        canRates && d.openingStock?.ratePerKg != null
+          ? Number(d.openingStock.ratePerKg)
+          : canRates && d.attributes?.presentPrice != null && d.attributes.presentPrice !== ''
+            ? Number(d.attributes.presentPrice)
+            : null;
+
       const created = await prisma.$transaction(async (tx) => {
         const item = await tx.item.create({
           data: {
             categoryId: category.id,
             skuCode,
             displayName: d.displayName,
+            aliases,
             baseUom: d.baseUom,
             secondaryUom: d.secondaryUom ?? null,
             minStockAlert: d.minStockAlert,
@@ -155,10 +186,26 @@ export async function masterRoutes(app: FastifyInstance) {
           include: { category: true },
         });
 
+        if (resolvedVendorId && rateNum != null && Number.isFinite(rateNum) && rateNum > 0) {
+          await tx.itemVendorRate.upsert({
+            where: { partyId_itemId: { partyId: resolvedVendorId, itemId: item.id } },
+            update: { ratePerUnit: rateNum, uom: d.baseUom || 'KG', remarks: 'Saved from Master Onboarding' },
+            create: {
+              partyId: resolvedVendorId,
+              itemId: item.id,
+              ratePerUnit: rateNum,
+              uom: d.baseUom || 'KG',
+              remarks: 'Saved from Master Onboarding',
+            },
+          });
+        }
+
         if (d.openingStock) {
           const os = d.openingStock;
           const computedNet =
             os.netKg > 0 ? os.netKg : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
+          const entryDate = os.inwardDate ? new Date(os.inwardDate) : new Date();
+          const hasInvoice = Boolean(os.challanNo && os.challanNo.trim().length > 0);
           await tx.openingStock.create({
             data: {
               itemId: item.id,
@@ -167,16 +214,23 @@ export async function masterRoutes(app: FastifyInstance) {
               netKg: computedNet,
               mtr: os.mtr,
               nosRolls: os.nosRolls,
-              source: 'MANUAL',
+              source: hasInvoice ? 'INVOICE' : 'MANUAL',
             },
           });
 
           if (computedNet > 0) {
+            const unitCompany =
+              os.packingDesc?.trim() ||
+              (typeof d.attributes?.manufacturer === 'string' && d.attributes.manufacturer) ||
+              'OPENING BALANCE';
             const unit = await tx.stockUnit.create({
               data: {
                 rollNo: `OP-${item.skuCode}`.slice(0, 75),
                 itemId: item.id,
-                companyName: 'OPENING BALANCE',
+                vendorId: resolvedVendorId,
+                companyName: unitCompany,
+                challanNo: os.challanNo?.trim() || null,
+                inwardDate: entryDate,
                 grossKg: os.grossKg,
                 coreKg: os.coreKg,
                 initialNetKg: computedNet,
@@ -185,15 +239,19 @@ export async function masterRoutes(app: FastifyInstance) {
                 remainingMtr: os.mtr,
                 initialNos: os.nosRolls > 0 ? os.nosRolls : 1,
                 remainingNos: os.nosRolls > 0 ? os.nosRolls : 1,
+                ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
                 status: 'IN_STOCK',
-                isOpening: true,
+                isOpening: !hasInvoice,
               },
             });
             await tx.stockLedger.create({
               data: {
-                movementType: 'OPENING',
+                movementType: hasInvoice ? 'INWARD' : 'OPENING',
+                entryDate,
                 itemId: item.id,
                 stockUnitId: unit.id,
+                vendorId: resolvedVendorId,
+                challanNo: os.challanNo?.trim() || null,
                 grossKg: os.grossKg,
                 coreKg: os.coreKg,
                 deltaNetKg: computedNet,
@@ -202,7 +260,8 @@ export async function masterRoutes(app: FastifyInstance) {
                 closingMtr: os.mtr,
                 deltaNos: os.nosRolls > 0 ? os.nosRolls : 1,
                 closingNos: os.nosRolls > 0 ? os.nosRolls : 1,
-                remarks: 'Manual Opening Stock',
+                ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
+                remarks: hasInvoice ? `Onboarded via Invoice ${os.challanNo}` : 'Manual Opening Stock',
                 createdById: request.user.userId,
               },
             });
@@ -248,17 +307,41 @@ export async function masterRoutes(app: FastifyInstance) {
         return reply.status(403).send({ error: 'Opening stock is locked. Only Tier 1 can modify it.' });
       }
 
+      const aliasesUpdate = d.aliases !== undefined ? { aliases: normalizeAliases(d.aliases) } : {};
+      const canRatesPatch = canUserViewRates(request.user);
+      const patchVendorId = d.vendorId || d.openingStock?.vendorId || null;
+      const patchRate =
+        canRatesPatch && d.openingStock?.ratePerKg != null
+          ? Number(d.openingStock.ratePerKg)
+          : canRatesPatch && d.attributes?.presentPrice != null && d.attributes.presentPrice !== ''
+            ? Number(d.attributes.presentPrice)
+            : null;
+
       const updated = await prisma.$transaction(async (tx) => {
         await tx.item.update({
           where: { id },
           data: {
             ...(d.displayName !== undefined ? { displayName: d.displayName } : {}),
+            ...aliasesUpdate,
             ...(d.baseUom !== undefined ? { baseUom: d.baseUom } : {}),
             ...(d.secondaryUom !== undefined ? { secondaryUom: d.secondaryUom } : {}),
             ...(d.minStockAlert !== undefined ? { minStockAlert: d.minStockAlert } : {}),
             ...(d.attributes !== undefined ? { attributes: d.attributes as object } : {}),
           },
         });
+
+        if (patchVendorId && patchRate != null && Number.isFinite(patchRate) && patchRate > 0) {
+          await tx.itemVendorRate.upsert({
+            where: { partyId_itemId: { partyId: patchVendorId, itemId: id } },
+            update: { ratePerUnit: patchRate, uom: d.baseUom ?? before.baseUom ?? 'KG' },
+            create: {
+              partyId: patchVendorId,
+              itemId: id,
+              ratePerUnit: patchRate,
+              uom: d.baseUom ?? before.baseUom ?? 'KG',
+            },
+          });
+        }
 
         if (d.openingStock) {
           const os = d.openingStock;

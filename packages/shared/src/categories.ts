@@ -1,5 +1,25 @@
 export type CategoryGroup = 'RM' | 'WIP' | 'FG';
 
+export const CATEGORY_FIELD_UNITS: Record<string, string> = {
+  sizeMm: 'mm',
+  micron: 'μm',
+  gsm: 'GSM',
+  gmsPerMtr: 'g/m',
+  solids: '%',
+  drumWtKg: 'Kg/Drum',
+  presentPrice: '₹/Kg',
+  bagWtKg: 'Kg',
+  widthMm: 'mm',
+  weightGms: 'g',
+  sizeInch: 'inch',
+  gauge: 'GSM',
+  widthInch: 'inch',
+  coatingGsm: 'GSM',
+  paperSizeInch: 'inch',
+  paperGauge: 'GSM',
+  bagWeightGms: 'g',
+};
+
 export interface AttributeFieldDef {
   key: string;
   label: string;
@@ -47,13 +67,16 @@ export const KEY_CATEGORIES: CategoryDefinition[] = [
     baseUom: 'KG',
     secondaryUom: 'NOS',
     fields: [
+      { key: 'manufacturer', label: 'Company (Mfd Brand)', type: 'select', options: ['SAKATA', 'TOYO', 'UFLEX', 'HTI', 'HUBER', 'FLINT', 'OTHER'] },
+      { key: 'inkSeries', label: 'Ink Series', type: 'text', placeholder: 'XGL-0365 / LAMITOP / OP MAX' },
       { key: 'inkType', label: 'Ink Type', type: 'select', required: true, options: ['ARSR', 'NON ARSR', 'EXTRULAM', 'MEDIUM', 'HARDNER', 'ADDITIVE'] },
-      { key: 'colour', label: 'Colour', type: 'text', required: true, placeholder: 'HS WHITE' },
-      { key: 'code', label: 'Item / Maker Code', type: 'text', placeholder: 'XGL-0365 / OP MAX 31' },
-      { key: 'manufacturer', label: 'MFD By (Company)', type: 'select', options: ['SAKATA', 'TOYO', 'UFLEX', 'HTI', 'OTHER'] },
+      { key: 'colour', label: 'Colour / Shade', type: 'text', required: true, placeholder: 'TR. YELLOW 260 / HS WHITE' },
+      { key: 'code', label: 'Maker / Grade Code', type: 'text', placeholder: 'PR-24 / PR-24-D020 / RE-21' },
+      { key: 'hsnCode', label: 'HSN / SAC Code', type: 'text', placeholder: '3215.1990' },
+      { key: 'drumWtKg', label: 'Packing Drum Size (Kg)', type: 'number', placeholder: '20' },
+      { key: 'outputUnit', label: 'O/P (Issue) Unit', type: 'select', options: ['KG', 'NOS', 'DRUM', 'LTR'] },
+      { key: 'presentPrice', label: 'Invoice Rate (₹/Kg)', type: 'number', isRateField: true, placeholder: '329.00' },
       { key: 'solids', label: 'Solids %', type: 'number' },
-      { key: 'drumWtKg', label: 'Standard Drum Wt (Kg)', type: 'number', placeholder: '20' },
-      { key: 'presentPrice', label: 'Present Price (₹/Kg)', type: 'number', isRateField: true },
     ],
   },
   {

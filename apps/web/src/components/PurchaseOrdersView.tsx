@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { formatBuyerAddress, type CompanyProfile } from './CompanySettingsView';
+import { UserAvatar } from './erp/UserAvatar';
 import {
   ERP_CONTROL_CLS,
   ErpBanner,
@@ -29,6 +30,7 @@ import {
   ErpSearchSelect,
   ErpSelect,
 } from './erp/ErpFormKit';
+import { ErpPagination, usePagination } from './erp/ErpTableKit';
 
 type PoTab = 'list' | 'create';
 type PricingMode = 'LAST_PURCHASE' | 'JPS_DECIDED' | 'BLANK';
@@ -100,9 +102,9 @@ interface PurchaseOrderRow {
     gstin: string | null;
     contacts?: Array<{ name: string; phone: string; email?: string | null; isPrimary?: boolean }>;
   };
-  requestedBy: { empCode: string; name: string; tier: string } | null;
-  approvedBy: { empCode: string; name: string } | null;
-  sentBy: { empCode: string; name: string } | null;
+  requestedBy: { empCode: string; name: string; tier: string; avatarUrl?: string | null } | null;
+  approvedBy: { empCode: string; name: string; avatarUrl?: string | null } | null;
+  sentBy: { empCode: string; name: string; avatarUrl?: string | null } | null;
   items: PoItemRow[];
   receipts: PoReceiptRow[];
 }
@@ -111,7 +113,9 @@ interface ItemOption {
   id: string;
   skuCode: string;
   displayName: string;
+  aliases?: string[];
   baseUom: string;
+  attributes?: Record<string, unknown>;
   category: { code: string; name: string; group: string };
 }
 
@@ -158,8 +162,8 @@ interface EditablePoLine {
 }
 
 const STATUS_BADGE: Record<PurchaseOrderRow['status'], { label: string; cls: string }> = {
-  PENDING_APPROVAL: { label: 'Pending Tier 1 OK', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
-  APPROVED_TO_SEND: { label: 'OK — Ready for Tier 2 Send', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
+  PENDING_APPROVAL: { label: 'Pending Admin Approval', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  APPROVED_TO_SEND: { label: 'Approved — Ready to Send', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
   RELEASED: { label: 'Released to Vendor', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
   PARTIAL_RECEIVED: { label: 'Partial Received', cls: 'bg-purple-50 text-purple-800 border-purple-200' },
   COMPLETED: { label: 'Completed', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
@@ -318,6 +322,7 @@ export function PurchaseOrdersView({
   const canSend = hasPermission(user, 'PO_SEND');
   const canReceive = hasPermission(user, 'PO_RECEIVE');
   const canEditCompany = hasPermission(user, 'COMPANY_SETTINGS_EDIT');
+  const poPagination = usePagination(orders, 10);
 
   async function loadOrders() {
     try {
@@ -326,6 +331,7 @@ export function PurchaseOrdersView({
       if (deptFilter !== 'ALL') qs.set('concernedDepartment', deptFilter);
       const res = await apiFetch<{ purchaseOrders: PurchaseOrderRow[] }>(`/api/v1/purchase-orders?${qs.toString()}`);
       setOrders(res.purchaseOrders);
+      poPagination.resetPage();
     } catch (e) {
       setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to load POs' });
     }
@@ -468,7 +474,7 @@ export function PurchaseOrdersView({
       });
       setBanner({
         type: 'ok',
-        text: `PO ${res.purchaseOrder.poNumber} raised for ${DEPARTMENT_LABELS[res.purchaseOrder.concernedDepartment]} — awaiting Tier 1 OK/Amend!`,
+        text: `PO ${res.purchaseOrder.poNumber} raised for ${DEPARTMENT_LABELS[res.purchaseOrder.concernedDepartment]} — awaiting Admin approval!`,
       });
       resetCreateForm();
       setTab('list');
@@ -512,7 +518,7 @@ export function PurchaseOrdersView({
       const res = await apiFetch<{ purchaseOrder: PurchaseOrderRow }>(`/api/v1/purchase-orders/${amendPo.id}/approve`, {
         method: 'POST',
         body: JSON.stringify({
-          amendmentNote: amendNote || 'OK by Tier 1',
+          amendmentNote: amendNote || 'Approved by Admin',
           expectedDeliveryDate: amendDeliveryDate || null,
           paymentTerms: amendPaymentTerms,
           freightTerms: amendFreightTerms,
@@ -533,7 +539,7 @@ export function PurchaseOrdersView({
       });
       setBanner({
         type: 'ok',
-        text: `PO ${res.purchaseOrder.poNumber} marked OK / Amended — Tier 2 can now Send PO!`,
+        text: `PO ${res.purchaseOrder.poNumber} approved — Ready to Send to vendor!`,
       });
       setAmendPo(null);
       await loadOrders();
@@ -616,15 +622,15 @@ export function PurchaseOrdersView({
   const itemOptions = items.map((it) => ({
     value: it.id,
     label: it.displayName,
-    sublabel: `${it.skuCode} • ${it.category.name}`,
+    sublabel: `${it.skuCode} • ${it.category.name}${it.aliases?.length ? ` • Aliases: ${it.aliases.join(', ')}` : ''}`,
   }));
 
   const createTotals = computePoTotals(lines, freightCharges);
 
   return (
-    <div className="space-y-5">
-      {/* Top Bar Switcher */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+    <div className={tab === 'list' ? 'h-full min-h-0 flex flex-col gap-4' : 'space-y-5 pb-6'}>
+      {/* Fixed Top Bar Switcher */}
+      <div className="shrink-0 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => { setBanner(null); setTab('list'); }}
@@ -654,8 +660,8 @@ export function PurchaseOrdersView({
               className="!h-9 !text-xs min-w-[175px]"
             >
               <option value="ALL">All Statuses</option>
-              <option value="PENDING_APPROVAL">Pending Tier 1 OK</option>
-              <option value="APPROVED_TO_SEND">OK — Ready for Tier 2 Send</option>
+              <option value="PENDING_APPROVAL">Pending Admin Approval</option>
+              <option value="APPROVED_TO_SEND">Approved — Ready to Send</option>
               <option value="RELEASED">Released</option>
               <option value="PARTIAL_RECEIVED">Partial Received</option>
               <option value="COMPLETED">Completed</option>
@@ -676,22 +682,27 @@ export function PurchaseOrdersView({
 
       <ErpBanner banner={banner} />
 
-      {/* TAB 1: PO LIST */}
+      {/* TAB 1: PO LIST (Fixed Header + Scrollable Cards + Pinned Pagination) */}
       {tab === 'list' && (
-        <div className="space-y-3">
-          {orders.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-400">
-              No Purchase Orders matching current filters.
-            </div>
-          ) : (
-            orders.map((po) => {
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs flex-1 min-h-[240px] flex flex-col overflow-hidden">
+          <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <span className="font-bold text-slate-800">Purchase Order Register ({orders.length})</span>
+            <span>Admin OK/Amend → Send PO → Store GRN</span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-slate-50/40">
+            {poPagination.pagedItems.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-400">
+                No Purchase Orders matching current filters.
+              </div>
+            ) : (
+              poPagination.pagedItems.map((po) => {
               const badge = STATUS_BADGE[po.status];
               const totalOrd = po.items.reduce((s, i) => s + Number(i.orderedQty), 0);
               const totalPend = po.items.reduce((s, i) => s + Number(i.pendingQty), 0);
               return (
                 <div key={po.id} className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 sm:p-5 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                  <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-base font-bold font-mono text-indigo-700">{po.poNumber}</span>
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${badge.cls}`}>
@@ -717,40 +728,40 @@ export function PurchaseOrdersView({
                       </div>
                       {po.amendmentNote && (
                         <div className="text-xs text-sky-700 mt-1 bg-sky-50 inline-block px-2 py-0.5 rounded">
-                          Tier 1 Note: {po.amendmentNote}
+                          Approval Note: {po.amendmentNote}
                         </div>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap md:flex-nowrap items-center gap-2 shrink-0">
                       {canApproveAmend && (po.status === 'PENDING_APPROVAL' || po.status === 'APPROVED_TO_SEND') && (
                         <button
                           onClick={() => openAmendModal(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          {po.status === 'PENDING_APPROVAL' ? 'Tier 1: OK / Amend' : 'Amend'}
+                          {po.status === 'PENDING_APPROVAL' ? 'OK / Amend' : 'Amend'}
                         </button>
                       )}
 
                       {canSend && po.status === 'APPROVED_TO_SEND' && (
                         <button
                           onClick={() => handleSendPo(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                         >
                           <Send className="w-3.5 h-3.5" /> Send PO
                         </button>
                       )}
                       {po.status === 'PENDING_APPROVAL' && !canApproveAmend && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs">
-                          <Clock className="w-3.5 h-3.5" /> Needs Tier 1 OK
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs whitespace-nowrap shrink-0">
+                          <Clock className="w-3.5 h-3.5" /> Awaiting Approval
                         </span>
                       )}
 
                       {canReceive && (po.status === 'RELEASED' || po.status === 'PARTIAL_RECEIVED') && (
                         <button
                           onClick={() => openReceiveModal(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                         >
                           <PackageCheck className="w-3.5 h-3.5" /> Receive (GRN)
                         </button>
@@ -758,7 +769,7 @@ export function PurchaseOrdersView({
 
                       <button
                         onClick={() => setPrintPo(po)}
-                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         <Printer className="w-3.5 h-3.5" /> Print / PDF
                       </button>
@@ -834,9 +845,18 @@ export function PurchaseOrdersView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
-                    <span>
-                      Requested: {po.requestedBy?.name || '—'} • Approved (Tier 1): {po.approvedBy?.name || 'Pending'} • Sent (Tier 2): {po.sentBy?.name || 'Pending'}
-                      {po.paymentTerms ? ` • Payment: ${po.paymentTerms}` : ''}
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      {po.requestedBy && (
+                        <UserAvatar
+                          name={po.requestedBy.name}
+                          avatarUrl={po.requestedBy.avatarUrl}
+                          size="xs"
+                        />
+                      )}
+                      <span>
+                        Requested: {po.requestedBy?.name || '—'} • Approved: {po.approvedBy?.name || 'Pending'} • Sent: {po.sentBy?.name || 'Pending'}
+                        {po.paymentTerms ? ` • Payment: ${po.paymentTerms}` : ''}
+                      </span>
                     </span>
                     <span className="font-mono text-slate-700">
                       Total Ordered: {totalOrd} | Pending: {totalPend}
@@ -850,7 +870,9 @@ export function PurchaseOrdersView({
                 </div>
               );
             })
-          )}
+            )}
+          </div>
+          <ErpPagination pagination={poPagination} itemLabel="purchase orders" />
         </div>
       )}
 
@@ -858,7 +880,7 @@ export function PurchaseOrdersView({
       {tab === 'create' && (
         <ErpFormShell
           title="Raise Purchase Order"
-          subtitle="Concerned Department submits PO → Tier 1 OK/Amend → Tier 2 releases PO"
+          subtitle="Concerned Department submits PO → Admin OK/Amend → Purchase releases PO"
           badge={`Buyer: ${companyProfile?.legalName || 'JPS Packaging Pvt. Ltd.'}`}
           rightAction={
             canEditCompany && onOpenCompanySettings ? (
@@ -1127,7 +1149,14 @@ export function PurchaseOrdersView({
                           placeholder="Search items by name or SKU..."
                           onChange={(val) => {
                             const found = items.find((it) => it.id === val);
-                            const defaultHsn = found?.category.code === 'INK' ? '3215' : found?.category.code === 'PLASTIC_GRANULES' ? '3901' : '';
+                            const attrHsn = found?.attributes?.hsnCode ? String(found.attributes.hsnCode) : '';
+                            const defaultHsn =
+                              attrHsn ||
+                              (found?.category.code === 'INK'
+                                ? '3215.1990'
+                                : found?.category.code === 'PLASTIC_GRANULES'
+                                  ? '3901'
+                                  : '');
                             updateCreateLine(idx, {
                               itemId: val,
                               uom: found?.baseUom || 'NOS',
@@ -1231,7 +1260,7 @@ export function PurchaseOrdersView({
                                 line.pricingMode === 'BLANK'
                                   ? ''
                                   : !user.effectiveCanViewRates
-                                    ? 'Tier 1 / Auto'
+                                    ? 'Admin / Auto'
                                     : '0.00'
                               }
                             />
@@ -1320,9 +1349,9 @@ export function PurchaseOrdersView({
 
           <ErpFormFooter
             onReset={resetCreateForm}
-            submitLabel="Submit PO for Tier 1 OK / Amend"
+            submitLabel="Submit PO for Approval"
             submitting={submitting}
-            leftNote="Status starts as Pending Tier 1 OK"
+            leftNote="Status starts as Pending Admin Approval"
           />
         </ErpFormShell>
       )}
@@ -1333,7 +1362,7 @@ export function PurchaseOrdersView({
           <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between border-b pb-3">
               <div>
-                <h3 className="text-base font-bold">Tier 1 Review: OK / Amend PO ({amendPo.poNumber})</h3>
+                <h3 className="text-base font-bold">Review &amp; Approve PO ({amendPo.poNumber})</h3>
                 <p className="text-xs text-slate-500">Supplier: {amendPo.supplier.name} • Dept: {DEPARTMENT_LABELS[amendPo.concernedDepartment]}</p>
               </div>
               <button onClick={() => setAmendPo(null)}><X className="w-5 h-5 text-slate-400" /></button>
@@ -1465,14 +1494,14 @@ export function PurchaseOrdersView({
                   type="text"
                   value={amendNote}
                   onChange={(e) => setAmendNote(e.target.value)}
-                  placeholder="e.g. OK by Tier 1 — approved for Tier 2 dispatch"
+                  placeholder="e.g. Approved — ready to dispatch PO to vendor"
                 />
               </ErpField>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setAmendPo(null)} className="h-9 px-4 rounded-lg border text-xs font-semibold">Cancel</button>
                 <button type="submit" className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">
-                  Confirm OK / Amend (Enable Tier 2 Send)
+                  Confirm OK / Amend (Enable Send PO)
                 </button>
               </div>
             </form>
@@ -1835,8 +1864,8 @@ export function PurchaseOrdersView({
                     <div className="font-semibold">{printPo.requestedBy?.name || 'Department User'}</div>
                   </div>
                   <div className="p-2.5 border-r border-black space-y-5">
-                    <div className="text-[10px] text-slate-500 uppercase font-bold">Approved By (Tier 1 OK)</div>
-                    <div className="font-semibold">{printPo.approvedBy?.name || 'Pending Tier 1 Approval'}</div>
+                    <div className="text-[10px] text-slate-500 uppercase font-bold">Approved By</div>
+                    <div className="font-semibold">{printPo.approvedBy?.name || 'Pending Approval'}</div>
                   </div>
                   <div className="p-2.5 space-y-5">
                     <div className="text-[10px] text-slate-500 uppercase font-bold">For {buyerName}</div>

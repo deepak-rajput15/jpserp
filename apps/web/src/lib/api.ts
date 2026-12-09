@@ -1,15 +1,26 @@
-import type { DepartmentCode, RoleTier } from '@jps/shared';
+import type { DepartmentCode, ErpModuleCode, RoleTier } from '@jps/shared';
 
 export interface SessionUser {
   userId: string;
   empCode: string;
   name: string;
   phone?: string;
+  email?: string | null;
+  designation?: string | null;
+  bio?: string | null;
+  emergencyContact?: string | null;
+  address?: string | null;
+  dob?: string | null;
+  bloodGroup?: string | null;
+  joiningDate?: string | null;
+  avatarUrl?: string | null;
   tier: RoleTier;
   departmentCode: DepartmentCode;
   departmentName?: string;
   canViewRates: boolean;
   effectiveCanViewRates: boolean;
+  allowedModules?: string[];
+  effectiveModules?: ErpModuleCode[];
 }
 
 const TOKEN_KEY = 'jps_erp_token';
@@ -37,6 +48,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && !path.includes('/notifications/') && !path.includes('/auth/')) {
+    window.dispatchEvent(new Event('jps-alerts-refresh'));
   }
   return data as T;
 }

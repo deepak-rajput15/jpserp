@@ -7,10 +7,13 @@ interface LoginViewProps {
 }
 
 const DEMO_ACCOUNTS = [
-  { label: 'Tier 1: Owner (Full + Rates)', id: 'OWN001', tier: 'TIER_1', color: 'border-indigo-300 bg-indigo-50 text-indigo-900' },
-  { label: 'Tier 2: Store Mgr (No Rates)', id: 'MGR001', tier: 'TIER_2', color: 'border-emerald-300 bg-emerald-50 text-emerald-900' },
-  { label: 'Tier 2: Accounts Mgr (With Rates)', id: 'MGR002', tier: 'TIER_2', color: 'border-sky-300 bg-sky-50 text-sky-900' },
-  { label: 'Tier 3: Store Operator (View Only)', id: 'OPR001', tier: 'TIER_3', color: 'border-amber-300 bg-amber-50 text-amber-900' },
+  { label: 'Owner / Admin (Full Access + Rates)', id: 'OWN001', color: 'border-indigo-300 bg-indigo-50 text-indigo-900' },
+  { label: 'Store Manager (Store Only)', id: 'MGR001', color: 'border-emerald-300 bg-emerald-50 text-emerald-900' },
+  { label: 'Store Operator (Store Only)', id: 'OPR001', color: 'border-teal-300 bg-teal-50 text-teal-900' },
+  { label: 'Accounts Manager (All + Rates)', id: 'MGR002', color: 'border-sky-300 bg-sky-50 text-sky-900' },
+  { label: 'Loom Supervisor (Production Only)', id: 'MGR003', color: 'border-amber-300 bg-amber-50 text-amber-900' },
+  { label: 'Lamination Supervisor (Production Only)', id: 'MGR004', color: 'border-purple-300 bg-purple-50 text-purple-900' },
+  { label: 'Dispatch Clerk (Dispatch Only)', id: 'OPR003', color: 'border-rose-300 bg-rose-50 text-rose-900' },
 ];
 
 export function LoginView({ onSuccess }: LoginViewProps) {
@@ -45,7 +48,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             <ShieldCheck className="w-6 h-6" />
           </div>
           <h1 className="text-xl font-bold text-slate-900">JPS Cloud ERP</h1>
-          <p className="text-xs text-slate-500">Module 1: Master Catalog &amp; 3-Tier RBAC Portal</p>
+          <p className="text-xs text-slate-500">Woven Sack &amp; Packaging ERP Portal</p>
         </div>
 
         {error && (
@@ -95,7 +98,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         </form>
 
         <div className="pt-4 border-t border-slate-200 space-y-2">
-          <p className="text-xs font-medium text-slate-500 text-center">Quick Fill Seeded 3-Tier Accounts (Pass: Jps@1234)</p>
+          <p className="text-xs font-medium text-slate-500 text-center">Quick Fill Staff Accounts (Pass: Jps@1234)</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {DEMO_ACCOUNTS.map((acc) => (
               <button

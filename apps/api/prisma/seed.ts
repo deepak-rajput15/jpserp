@@ -698,6 +698,327 @@ async function main() {
     }
   }
 
+  // ---- 8. Seeding Sample Module 5 FG Bag Bales, Conversion Run & Dispatch Challan ----
+  const opr3 = await prisma.user.findUnique({ where: { empCode: 'OPR003' } });
+  const dispatchActorId = opr3?.id ?? owner?.id;
+  const unlamBagItem = await prisma.item.findUnique({ where: { skuCode: 'BN-PWU-TSS' } });
+  const lamBagItem = await prisma.item.findUnique({ where: { skuCode: 'BN-PWL-TSS' } });
+  const filmBagItem = await prisma.item.findUnique({ where: { skuCode: 'BF-PWL-TSS' } });
+  const customerParty = await prisma.party.findFirst({
+    where: { roles: { has: 'CUSTOMER' }, isActive: true },
+    orderBy: { name: 'asc' },
+  });
+  const sampleFabricUnit = await prisma.stockUnit.findFirst({
+    where: { status: { in: ['IN_STOCK', 'PARTIAL'] }, item: { category: { code: 'UNLAM_FABRIC' } } },
+  });
+
+  if (unlamBagItem && sampleFabricUnit && dispatchActorId) {
+    const existingRun = await prisma.bagConversionRun.findUnique({ where: { runCode: 'BG-2411-1001' } });
+    if (!existingRun) {
+      let bale1 = await prisma.stockUnit.findUnique({ where: { rollNo: 'BL-2412-1001' } });
+      if (!bale1) {
+        bale1 = await prisma.stockUnit.create({
+          data: {
+            rollNo: 'BL-2412-1001',
+            itemId: unlamBagItem.id,
+            vendorId: customerParty?.id ?? null,
+            companyName: 'BALES:8',
+            challanNo: 'BG-2411-1001',
+            inwardDate: new Date('2024-12-01'),
+            grossKg: 304,
+            coreKg: 4,
+            initialNetKg: 300,
+            remainingNetKg: 300,
+            initialMtr: 0,
+            remainingMtr: 0,
+            initialNos: 4000,
+            remainingNos: 4000,
+            mtrMode: 'MANUAL',
+            balanceRoll: true,
+            status: 'IN_STOCK',
+            isOpening: false,
+          },
+        });
+      }
+
+      await prisma.bagConversionRun.create({
+        data: {
+          runCode: 'BG-2411-1001',
+          runDate: new Date('2024-12-01'),
+          stage: 'CUTTING',
+          shift: 'DAY',
+          machineNo: 'BCS-01',
+          jobName: customerParty?.name ?? 'JPS STANDARD WHITE 20x34',
+          partyId: customerParty?.id ?? null,
+          fgItemId: unlamBagItem.id,
+          fgStockUnitId: bale1.id,
+          totalConsumeKg: 305,
+          outputBagPcs: 4000,
+          outputBales: 8,
+          outputGrossKg: 304,
+          outputTareKg: 4,
+          outputNetKg: 300,
+          avgBagWeightGms: 75,
+          wastageKg: 5,
+          wastageType: 'FABRIC_WASTAGE',
+          remarks: 'Initial Module 5 Finishing Batch',
+          createdById: dispatchActorId,
+          inputs: {
+            create: [{ stockUnitId: sampleFabricUnit.id, consumeKg: 305, consumeMtr: 0, consumeNos: 0 }],
+          },
+        },
+      });
+    }
+
+    const bale1Unit = await prisma.stockUnit.findUnique({ where: { rollNo: 'BL-2412-1001' } });
+    if (bale1Unit) {
+      const existingBale1Ledger = await prisma.stockLedger.findFirst({
+        where: { stockUnitId: bale1Unit.id, movementType: 'PRODUCTION_OUTPUT' },
+      });
+      if (!existingBale1Ledger) {
+        await prisma.stockLedger.create({
+          data: {
+            movementType: 'PRODUCTION_OUTPUT',
+            entryDate: new Date('2024-12-01'),
+            itemId: unlamBagItem.id,
+            stockUnitId: bale1Unit.id,
+            vendorId: customerParty?.id ?? null,
+            departmentCode: 'CUTTING_STITCHING',
+            jobName: customerParty?.name ?? 'JPS STANDARD WHITE 20x34',
+            usedIn: '8 Bales / 4000 PCS',
+            grossKg: 304,
+            coreKg: 4,
+            deltaNetKg: 300,
+            closingNetKg: 300,
+            deltaNos: 4000,
+            closingNos: 4000,
+            remarks: 'Initial Module 5 Finishing Batch (BG-2411-1001)',
+            createdById: dispatchActorId,
+          },
+        });
+      }
+    }
+  }
+
+  if (filmBagItem) {
+    let existingBale2 = await prisma.stockUnit.findUnique({ where: { rollNo: 'BL-2412-1002' } });
+    if (!existingBale2) {
+      existingBale2 = await prisma.stockUnit.create({
+        data: {
+          rollNo: 'BL-2412-1002',
+          itemId: filmBagItem.id,
+          vendorId: customerParty?.id ?? null,
+          companyName: 'BALES:10',
+          challanNo: 'BG-2412-1002',
+          inwardDate: new Date('2024-12-05'),
+          grossKg: 555,
+          coreKg: 5,
+          initialNetKg: 550,
+          remainingNetKg: 550,
+          initialMtr: 0,
+          remainingMtr: 0,
+          initialNos: 5000,
+          remainingNos: 5000,
+          mtrMode: 'MANUAL',
+          balanceRoll: true,
+          status: 'IN_STOCK',
+          isOpening: false,
+        },
+      });
+    }
+    const existingBale2Ledger = await prisma.stockLedger.findFirst({
+      where: { stockUnitId: existingBale2.id, movementType: 'PRODUCTION_OUTPUT' },
+    });
+    if (!existingBale2Ledger) {
+      await prisma.stockLedger.create({
+        data: {
+          movementType: 'PRODUCTION_OUTPUT',
+          entryDate: new Date('2024-12-05'),
+          itemId: filmBagItem.id,
+          stockUnitId: existingBale2.id,
+          vendorId: customerParty?.id ?? null,
+          departmentCode: 'CUTTING_STITCHING',
+          jobName: customerParty?.name ?? 'BOPP FILM BAG BATCH',
+          usedIn: '10 Bales / 5000 PCS',
+          grossKg: 555,
+          coreKg: 5,
+          deltaNetKg: 550,
+          closingNetKg: 550,
+          deltaNos: 5000,
+          closingNos: 5000,
+          remarks: 'Initial Module 5 Film Bag Batch (BG-2412-1002)',
+          createdById: dispatchActorId ?? null,
+        },
+      });
+    }
+  }
+
+  if (customerParty && lamBagItem && dispatchActorId) {
+    const existingChallan = await prisma.dispatchChallan.findUnique({ where: { challanNumber: 'DC-2412-1001' } });
+    if (!existingChallan) {
+      let dispatchedBale = await prisma.stockUnit.findUnique({ where: { rollNo: 'BL-2412-0999' } });
+      if (!dispatchedBale) {
+        dispatchedBale = await prisma.stockUnit.create({
+          data: {
+            rollNo: 'BL-2412-0999',
+            itemId: lamBagItem.id,
+            vendorId: customerParty.id,
+            companyName: 'BALES:6',
+            challanNo: 'BG-2411-0999',
+            inwardDate: new Date('2024-11-28'),
+            grossKg: 258,
+            coreKg: 3,
+            initialNetKg: 255,
+            remainingNetKg: 0,
+            initialMtr: 0,
+            remainingMtr: 0,
+            initialNos: 3000,
+            remainingNos: 0,
+            mtrMode: 'MANUAL',
+            balanceRoll: false,
+            status: 'CONSUMED',
+            isOpening: false,
+          },
+        });
+      }
+
+      const customerAddr = [customerParty.address, customerParty.city, customerParty.state, customerParty.pincode]
+        .filter(Boolean)
+        .join(', ');
+
+      await prisma.dispatchChallan.create({
+        data: {
+          challanNumber: 'DC-2412-1001',
+          dispatchDate: new Date('2024-12-06'),
+          customerId: customerParty.id,
+          customerName: customerParty.name,
+          customerGstin: customerParty.gstin,
+          customerAddress: customerAddr || null,
+          transporterName: 'Shree Balaji Freight Carriers',
+          vehicleNo: 'RJ-02-GB-4512',
+          lrNo: 'LR-8842',
+          ewayBillNo: '341892004512',
+          freightTerms: 'To-Pay Transport',
+          totalPcs: 3000,
+          totalBales: 6,
+          totalNetKg: 255,
+          remarks: 'Sample dispatched woven sack consignment',
+          dispatchedById: dispatchActorId,
+          items: {
+            create: [
+              {
+                sNo: 1,
+                stockUnitId: dispatchedBale.id,
+                itemId: lamBagItem.id,
+                qtyPcs: 3000,
+                qtyBales: 6,
+                netKg: 255,
+              },
+            ],
+          },
+        },
+      });
+    }
+  }
+
+  // ---- 9. Seeding Starter Support Tickets & Workflow Notifications ----
+  const opr1 = await prisma.user.findUnique({ where: { empCode: 'OPR001' } });
+  const mgr2 = await prisma.user.findUnique({ where: { empCode: 'MGR002' } });
+  const mgr3 = await prisma.user.findUnique({ where: { empCode: 'MGR003' } });
+
+  if (mgr1 && owner) {
+    const tkt1 = await prisma.supportTicket.findUnique({ where: { ticketNumber: 'TKT-2412-1001' } });
+    if (!tkt1) {
+      await prisma.supportTicket.create({
+        data: {
+          ticketNumber: 'TKT-2412-1001',
+          title: 'Urgent Tier 1 Rate Check & OK for HDPE Granules PO',
+          description: 'Raw Material store needs 2000 Kg HDPE E52009 from ALOK. Kindly verify JPS Decided rate and click OK so Accounts can send PO.',
+          category: 'PO_APPROVAL',
+          priority: 'HIGH',
+          status: 'OPEN',
+          targetDepartment: 'ACCOUNTS_ADMIN',
+          assignedToId: owner.id,
+          relatedRefCode: 'PO-24-25-013',
+          createdById: mgr1.id,
+        },
+      });
+    }
+  }
+
+  if (opr1 && mgr1) {
+    const tkt2 = await prisma.supportTicket.findUnique({ where: { ticketNumber: 'TKT-2412-1002' } });
+    if (!tkt2) {
+      await prisma.supportTicket.create({
+        data: {
+          ticketNumber: 'TKT-2412-1002',
+          title: 'Sakata Yellow Ink Packing 20 X 8 Invoice Received at Gate',
+          description: 'Tax Invoice received for 8 drums (160 Kg net). Verified drum weights and updated rack stock.',
+          category: 'STOCK_MISMATCH',
+          priority: 'MEDIUM',
+          status: 'IN_PROGRESS',
+          targetDepartment: 'STORE',
+          assignedToId: mgr1.id,
+          relatedRefCode: '-RAI/26-27/92202',
+          createdById: opr1.id,
+        },
+      });
+    }
+  }
+
+  const existingNotifCount = await prisma.notification.count();
+  if (existingNotifCount === 0 && owner) {
+    const starterNotifs: Array<{
+      userId: string;
+      type: 'PO_APPROVAL_NEEDED' | 'PO_APPROVED_TO_SEND' | 'PRODUCTION_STOCK_UPDATED';
+      title: string;
+      message: string;
+      targetTab: string;
+      entityType: string;
+      refCode: string;
+      createdById?: string;
+    }> = [
+      {
+        userId: owner.id,
+        type: 'PO_APPROVAL_NEEDED',
+        title: 'PO PO-24-25-013 Approval Required',
+        message: 'Extrusion & Looms raised PO-24-25-013 for ALOK (1 item). Tier 1 Check & Approval required.',
+        targetTab: 'po',
+        entityType: 'PURCHASE_ORDER',
+        refCode: 'PO-24-25-013',
+        createdById: mgr1?.id,
+      },
+    ];
+
+    if (mgr2) {
+      starterNotifs.push({
+        userId: mgr2.id,
+        type: 'PO_APPROVED_TO_SEND',
+        title: 'PO PO-24-25-014 Approved — Ready to Send',
+        message: 'Tier 1 OK completed for PO-24-25-014 (TOYO). Tier 2 can now release PO to vendor.',
+        targetTab: 'po',
+        entityType: 'PURCHASE_ORDER',
+        refCode: 'PO-24-25-014',
+        createdById: owner.id,
+      });
+    }
+
+    for (const mgr of [mgr1, mgr3].filter(Boolean)) {
+      starterNotifs.push({
+        userId: mgr!.id,
+        type: 'PRODUCTION_STOCK_UPDATED',
+        title: 'Production Completed & Stock Updated (BG-2411-1001)',
+        message: 'Cutting Batch packed 4,000 bags (8 bales, 300 kg net) into BL-2412-1001.',
+        targetTab: 'production',
+        entityType: 'PRODUCTION_JOB',
+        refCode: 'BG-2411-1001',
+        createdById: opr3?.id,
+      });
+    }
+
+    await prisma.notification.createMany({ data: starterNotifs });
+  }
+
   console.log(`Seed complete! Parties=${seedData.parties.length}, ExcelItems=${seedData.items.length}, StarterItems=${starterCategoryItems.length}, OpeningStocks=${stockCount}, NewStockUnits=${createdUnits}`);
 }
 

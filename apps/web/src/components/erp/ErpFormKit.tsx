@@ -8,8 +8,16 @@ import {
   Search,
 } from 'lucide-react';
 
-export const ERP_CONTROL_CLS =
-  'w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs transition-all focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500';
+export const ERP_CONTROL_BASE_CLS =
+  'rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 shadow-2xs transition-all hover:border-slate-300 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500';
+
+export const ERP_CONTROL_CLS = `w-full h-10 px-3 text-sm ${ERP_CONTROL_BASE_CLS}`;
+
+export function erpControlClass(uiSize: 'md' | 'sm' | 'xs' = 'md'): string {
+  if (uiSize === 'xs') return `h-7 px-2 text-xs font-medium ${ERP_CONTROL_BASE_CLS}`;
+  if (uiSize === 'sm') return `h-8 px-2.5 text-xs font-medium ${ERP_CONTROL_BASE_CLS}`;
+  return ERP_CONTROL_CLS;
+}
 
 export function ErpBanner({
   banner,
@@ -21,7 +29,7 @@ export function ErpBanner({
   if (!banner) return null;
   return (
     <div
-      className={`px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-xs sm:text-sm font-medium ${
+      className={`shrink-0 px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-xs sm:text-sm font-medium ${
         banner.type === 'ok'
           ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
           : 'bg-red-50 border-red-200 text-red-800'
@@ -159,19 +167,40 @@ export function ErpInput({
 }
 
 export function ErpSelect({
+  uiSize = 'md',
+  wrapperClassName = '',
   className = '',
   children,
   ...props
-}: React.SelectHTMLAttributes<HTMLSelectElement>) {
+}: React.SelectHTMLAttributes<HTMLSelectElement> & {
+  uiSize?: 'md' | 'sm' | 'xs';
+  wrapperClassName?: string;
+}) {
+  const sizeCls =
+    uiSize === 'xs'
+      ? `${erpControlClass('xs')} pr-7`
+      : uiSize === 'sm'
+        ? `${erpControlClass('sm')} pr-8`
+        : `${ERP_CONTROL_CLS} pr-9`;
+
+  const arrowCls =
+    uiSize === 'xs'
+      ? 'w-3.5 h-3.5 right-2'
+      : uiSize === 'sm'
+        ? 'w-3.5 h-3.5 right-2.5'
+        : 'w-4 h-4 right-3';
+
   return (
-    <div className="relative">
+    <div className={`relative ${uiSize === 'md' ? 'w-full' : 'inline-block'} ${wrapperClassName}`}>
       <select
         {...props}
-        className={`${ERP_CONTROL_CLS} appearance-none pr-9 cursor-pointer ${className}`}
+        className={`${sizeCls} ${uiSize !== 'md' ? 'w-full' : ''} appearance-none cursor-pointer ${className}`}
       >
         {children}
       </select>
-      <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+      <ChevronDown
+        className={`pointer-events-none text-slate-400 absolute top-1/2 -translate-y-1/2 ${arrowCls}`}
+      />
     </div>
   );
 }

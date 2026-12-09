@@ -24,6 +24,7 @@ import {
   ErpSearchSelect,
   ErpSelect,
 } from './erp/ErpFormKit';
+import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 
 type SubTab = 'stock' | 'inward' | 'outward' | 'ledger';
 
@@ -31,6 +32,7 @@ interface StockSummaryRow {
   itemId: string;
   skuCode: string;
   displayName: string;
+  aliases?: string[];
   baseUom: string;
   categoryCode: string;
   categoryName: string;
@@ -64,6 +66,7 @@ interface StockUnitRow {
     id: string;
     skuCode: string;
     displayName: string;
+    aliases?: string[];
     attributes: Record<string, unknown>;
     category: { code: string; name: string; group: string };
   };
@@ -94,6 +97,7 @@ interface ItemOption {
   id: string;
   skuCode: string;
   displayName: string;
+  aliases?: string[];
   attributes: Record<string, unknown>;
   category: { code: string; name: string };
 }
@@ -153,6 +157,9 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   const canInward = hasPermission(user, 'INWARD_CREATE');
   const canOutward = hasPermission(user, 'OUTWARD_CREATE');
+  const unitsPagination = usePagination(units, 25);
+  const matrixPagination = usePagination(stockRows, 25);
+  const ledgerPagination = usePagination(ledger, 25);
 
   async function loadStockData() {
     setLoading(true);
@@ -165,11 +172,13 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       const [stockRes, unitRes] = await Promise.all([
         apiFetch<{ stock: StockSummaryRow[] }>(`/api/v1/inventory/stock?${qs.toString()}`),
         apiFetch<{ units: StockUnitRow[] }>(
-          `/api/v1/inventory/units?status=ACTIVE&limit=250${catFilter !== 'ALL' ? `&categoryCode=${catFilter}` : ''}${search.trim() ? `&q=${encodeURIComponent(search.trim())}` : ''}`
+          `/api/v1/inventory/units?status=ACTIVE&limit=1000${catFilter !== 'ALL' ? `&categoryCode=${catFilter}` : ''}${search.trim() ? `&q=${encodeURIComponent(search.trim())}` : ''}`
         ),
       ]);
       setStockRows(stockRes.stock);
       setUnits(unitRes.units);
+      unitsPagination.resetPage();
+      matrixPagination.resetPage();
     } catch (e) {
       setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to load inventory' });
     } finally {
@@ -184,8 +193,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       if (ledgerType !== 'ALL') qs.set('movementType', ledgerType);
       if (catFilter !== 'ALL') qs.set('categoryCode', catFilter);
       if (search.trim()) qs.set('q', search.trim());
+      qs.set('limit', '1000');
       const res = await apiFetch<{ entries: LedgerRow[] }>(`/api/v1/inventory/ledger?${qs.toString()}`);
       setLedger(res.entries);
+      ledgerPagination.resetPage();
     } catch (e) {
       setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to load ledger' });
     } finally {
@@ -220,7 +231,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   const inFilteredItems = allItems
     .filter((i) => i.category.code === inCatCode)
-    .map((i) => ({ value: i.id, label: i.displayName, sublabel: i.skuCode }));
+    .map((i) => ({
+      value: i.id,
+      label: i.displayName,
+      sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
+    }));
 
   const vendorOptions = vendors.map((v) => ({
     value: v.id,
@@ -349,10 +364,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     }
   }
 
+  const isListingTab = subTab === 'stock' || subTab === 'ledger';
+
   return (
-    <div className="space-y-5">
-      {/* Top Module Sub-Nav */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className={isListingTab ? 'h-full min-h-0 flex flex-col gap-4' : 'space-y-5 pb-6'}>
+      {/* Fixed Top Module Sub-Nav */}
+      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { id: 'stock' as const, label: 'Live Stock & Rolls', sub: 'Closing Balance & Rack Lots', icon: Boxes, active: 'border-indigo-600 bg-indigo-50/70 text-indigo-900' },
           { id: 'inward' as const, label: '+ Inward Entry (GRN)', sub: 'Receive Roll / Drum / Bags', icon: ArrowDownLeft, active: 'border-emerald-600 bg-emerald-50/70 text-emerald-900' },
@@ -386,11 +403,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
       {/* TAB 1: LIVE STOCK & ROLLS */}
       {subTab === 'stock' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex-1 min-h-0 flex flex-col gap-4">
+          <div className="shrink-0 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setStockMode('units')}
+                onClick={() => {
+                  setStockMode('units');
+                  unitsPagination.resetPage();
+                }}
                 className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${
                   stockMode === 'units' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
                 }`}
@@ -398,7 +418,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 Active Rolls / Lots ({units.length})
               </button>
               <button
-                onClick={() => setStockMode('summary')}
+                onClick={() => {
+                  setStockMode('summary');
+                  matrixPagination.resetPage();
+                }}
                 className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${
                   stockMode === 'summary' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
                 }`}
@@ -442,94 +465,123 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           </div>
 
           {stockMode === 'units' ? (
-            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                      <th className="py-2.5 px-3 font-semibold">Roll / Lot No</th>
-                      <th className="py-2.5 px-3 font-semibold">Item &amp; Category</th>
-                      <th className="py-2.5 px-3 font-semibold">Vendor / Source</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Remaining Net</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Mtr / Nos</th>
-                      {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
-                      <th className="py-2.5 px-3 font-semibold">Status</th>
-                      {canOutward && <th className="py-2.5 px-3 font-semibold text-right">Action</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {loading ? (
-                      <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading active units...</td></tr>
-                    ) : units.length === 0 ? (
-                      <tr><td colSpan={8} className="py-8 text-center text-slate-400">No active rolls found.</td></tr>
-                    ) : (
-                      units.map((u) => (
-                        <tr key={u.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-mono text-xs font-bold text-indigo-700">{u.rollNo}</td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-medium text-slate-900">{u.item.displayName}</div>
-                            <div className="text-[11px] text-slate-500">{u.item.category.name}</div>
-                          </td>
-                          <td className="py-2.5 px-3 text-xs text-slate-600">
-                            {u.vendor?.name || u.companyName || '—'}
-                            {u.challanNo && <div className="text-[11px] text-slate-400">Ch: {u.challanNo}</div>}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700">
-                            {Number(u.remainingNetKg).toLocaleString()} kg
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums">
-                            {Number(u.remainingMtr) > 0 ? `${Number(u.remainingMtr).toLocaleString()} m` : `${u.remainingNos} nos`}
-                          </td>
-                          {user.effectiveCanViewRates && (
-                            <td className="py-2.5 px-3 text-right font-mono text-xs">
-                              {u.ratePerKg ? `₹${u.ratePerKg}` : '—'}
-                            </td>
+            <ErpTableCard pagination={unitsPagination} itemLabel="active rolls">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead className={ERP_STICKY_THEAD_CLS}>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                    <th className="py-2.5 px-3 font-semibold">Roll / Lot No</th>
+                    <th className="py-2.5 px-3 font-semibold">Item &amp; Category</th>
+                    <th className="py-2.5 px-3 font-semibold">Vendor / Source</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Remaining Net</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Mtr / Nos</th>
+                    {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
+                    <th className="py-2.5 px-3 font-semibold">Status</th>
+                    {canOutward && <th className="py-2.5 px-3 font-semibold text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading active units...</td></tr>
+                  ) : unitsPagination.pagedItems.length === 0 ? (
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">No active rolls found.</td></tr>
+                  ) : (
+                    unitsPagination.pagedItems.map((u) => (
+                      <tr key={u.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono text-xs font-bold text-indigo-700">{u.rollNo}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900">{u.item.displayName}</div>
+                          <div className="text-[11px] text-slate-500">{u.item.category.name}</div>
+                          {u.item.aliases && u.item.aliases.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-0.5">
+                              {u.item.aliases.map((al) => (
+                                <span
+                                  key={al}
+                                  className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono text-indigo-700"
+                                >
+                                  Alias: {al}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          <td className="py-2.5 px-3">
-                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                              u.status === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                            }`}>
-                              {u.status}
-                            </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-600">
+                          {u.vendor?.name || u.companyName || '—'}
+                          {u.challanNo && <div className="text-[11px] text-slate-400">Ch: {u.challanNo}</div>}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700">
+                          {Number(u.remainingNetKg).toLocaleString()} kg
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums">
+                          {Number(u.remainingMtr) > 0 ? `${Number(u.remainingMtr).toLocaleString()} m` : `${u.remainingNos} nos`}
+                        </td>
+                        {user.effectiveCanViewRates && (
+                          <td className="py-2.5 px-3 text-right font-mono text-xs">
+                            {u.ratePerKg ? `₹${u.ratePerKg}` : '—'}
                           </td>
-                          {canOutward && (
-                            <td className="py-2.5 px-3 text-right">
-                              <button
-                                onClick={() => jumpToIssueUnit(u)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
-                              >
-                                <Send className="w-3 h-3" /> Issue
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                        )}
+                        <td className="py-2.5 px-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            u.status === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                          }`}>
+                            {u.status}
+                          </span>
+                        </td>
+                        {canOutward && (
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              onClick={() => jumpToIssueUnit(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                            >
+                              <Send className="w-3 h-3" /> Issue
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </ErpTableCard>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                      <th className="py-2.5 px-3 font-semibold">Item</th>
-                      <th className="py-2.5 px-3 font-semibold">Category</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Opening (kg)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">+ Inward (kg)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">- Outward (kg)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Closing Net (kg)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Active Rolls</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {stockRows.map((r) => (
+            <ErpTableCard pagination={matrixPagination} itemLabel="stock items">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead className={ERP_STICKY_THEAD_CLS}>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                    <th className="py-2.5 px-3 font-semibold">Item</th>
+                    <th className="py-2.5 px-3 font-semibold">Alias / Coded Names</th>
+                    <th className="py-2.5 px-3 font-semibold">Category</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Opening (kg)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">+ Inward (kg)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">- Outward (kg)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Closing Net (kg)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Active Rolls</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {matrixPagination.pagedItems.length === 0 ? (
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">No items matching current filters.</td></tr>
+                  ) : (
+                    matrixPagination.pagedItems.map((r) => (
                       <tr key={r.itemId} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900">{r.displayName}</div>
                           <div className="text-[11px] font-mono text-slate-400">{r.skuCode}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {r.aliases && r.aliases.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {r.aliases.map((al) => (
+                                <span
+                                  key={al}
+                                  className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono font-semibold text-indigo-800"
+                                >
+                                  {al}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-600">{r.categoryName}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">{r.openingNetKg.toLocaleString()}</td>
@@ -540,11 +592,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs">{r.activeUnits}</td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </ErpTableCard>
           )}
         </div>
       )}
@@ -587,8 +639,20 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     required
                     options={inFilteredItems}
                     value={inItemId}
-                    placeholder={`Search ${inFilteredItems.length} items in category...`}
-                    onChange={setInItemId}
+                    placeholder={`Search ${inFilteredItems.length} items (incl. aliases)...`}
+                    onChange={(val) => {
+                      setInItemId(val);
+                      const chosen = allItems.find((i) => i.id === val);
+                      if (chosen?.attributes?.manufacturer && typeof chosen.attributes.manufacturer === 'string') {
+                        setInCompany(chosen.attributes.manufacturer);
+                      }
+                      if (user.effectiveCanViewRates && chosen?.attributes?.presentPrice) {
+                        setInRate(String(chosen.attributes.presentPrice));
+                      }
+                      if (chosen?.category.code === 'INK' && Number(chosen.attributes?.drumWtKg) > 0 && Number(inNos) > 0) {
+                        setInGross(String(Number((Number(chosen.attributes.drumWtKg) * Number(inNos)).toFixed(3))));
+                      }
+                    }}
                   />
                 </ErpField>
                 <ErpField label="Inward Date" required>
@@ -663,8 +727,27 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     onChange={(e) => setInMtr(e.target.value)}
                   />
                 </ErpField>
-                <ErpField label="Rolls / Drums">
-                  <ErpInput type="number" unit="Nos" value={inNos} onChange={(e) => setInNos(e.target.value)} />
+                <ErpField
+                  label={inCatCode === 'INK' ? 'Drums / Buckets' : 'Rolls / Drums'}
+                  hint={
+                    inCatCode === 'INK' && Number(selectedInItem?.attributes?.drumWtKg) > 0
+                      ? `Pack: ${selectedInItem?.attributes?.drumWtKg} kg/drum`
+                      : undefined
+                  }
+                >
+                  <ErpInput
+                    type="number"
+                    unit={inCatCode === 'INK' ? 'Drums' : 'Nos'}
+                    value={inNos}
+                    onChange={(e) => {
+                      const nextNos = e.target.value;
+                      setInNos(nextNos);
+                      const drumWt = Number(selectedInItem?.attributes?.drumWtKg || 0);
+                      if (inCatCode === 'INK' && drumWt > 0 && Number(nextNos) > 0) {
+                        setInGross(String(Number((drumWt * Number(nextNos)).toFixed(3))));
+                      }
+                    }}
+                  />
                 </ErpField>
                 {user.effectiveCanViewRates && (
                   <ErpField label="Purchase Rate">
@@ -855,8 +938,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
       {/* TAB 4: MOVEMENT LEDGER */}
       {subTab === 'ledger' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex-1 min-h-0 flex flex-col gap-4">
+          <div className="shrink-0 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
               {['ALL', 'INWARD', 'OUTWARD_ISSUE', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'WASTAGE', 'OPENING'].map((mt) => (
                 <button
@@ -885,23 +968,27 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                    <th className="py-2.5 px-3 font-semibold">Date</th>
-                    <th className="py-2.5 px-3 font-semibold">Type</th>
-                    <th className="py-2.5 px-3 font-semibold">Item &amp; Roll No</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Delta Kg</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Item Closing Kg</th>
-                    <th className="py-2.5 px-3 font-semibold">Vendor / Dept / Job</th>
-                    {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
-                    <th className="py-2.5 px-3 font-semibold">By</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {ledger.map((l) => {
+          <ErpTableCard pagination={ledgerPagination} itemLabel="ledger entries">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead className={ERP_STICKY_THEAD_CLS}>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <th className="py-2.5 px-3 font-semibold">Date</th>
+                  <th className="py-2.5 px-3 font-semibold">Type</th>
+                  <th className="py-2.5 px-3 font-semibold">Item &amp; Roll No</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Delta Kg</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Item Closing Kg</th>
+                  <th className="py-2.5 px-3 font-semibold">Vendor / Dept / Job</th>
+                  {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
+                  <th className="py-2.5 px-3 font-semibold">By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading ? (
+                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading ledger entries...</td></tr>
+                ) : ledgerPagination.pagedItems.length === 0 ? (
+                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">No ledger movements found.</td></tr>
+                ) : (
+                  ledgerPagination.pagedItems.map((l) => {
                     const delta = Number(l.deltaNetKg);
                     const badge =
                       l.movementType === 'INWARD' || l.movementType === 'PRODUCTION_OUTPUT'
@@ -935,11 +1022,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.createdBy?.empCode || 'SEED'}</td>
                       </tr>
                     );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                  })
+                )}
+              </tbody>
+            </table>
+          </ErpTableCard>
         </div>
       )}
     </div>

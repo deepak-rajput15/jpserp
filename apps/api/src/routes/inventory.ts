@@ -6,13 +6,14 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
-import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+import { generateStockReport, resolveReportPeriod } from '../lib/stockReport.js';
+import { replyWithRateMask, requireModule, requirePermission } from '../plugins/auth.js';
 
 export async function inventoryRoutes(app: FastifyInstance) {
   // 1. Live Stock Summary Matrix across items (Opening + Inward - Outward = Current Closing)
   app.get(
     '/api/v1/inventory/stock',
-    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ')] },
+    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule('STORE')] },
     async (request, reply) => {
       const { categoryCode, group, q, onlyWithStock } = request.query as {
         categoryCode?: string;
@@ -26,6 +27,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           item_id: string;
           sku_code: string;
           display_name: string;
+          aliases: string[];
           base_uom: string;
           secondary_uom: string | null;
           min_stock_alert: string;
@@ -46,6 +48,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           i.id AS item_id,
           i.sku_code,
           i.display_name,
+          i.aliases,
           i.base_uom,
           i.secondary_uom,
           i.min_stock_alert::text,
@@ -94,6 +97,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
             itemId: r.item_id,
             skuCode: r.sku_code,
             displayName: r.display_name,
+            aliases: r.aliases ?? [],
             baseUom: r.base_uom,
             secondaryUom: r.secondary_uom,
             minStockAlert: minAlert,
@@ -118,7 +122,8 @@ export async function inventoryRoutes(app: FastifyInstance) {
           if (
             searchLower &&
             !r.displayName.toLowerCase().includes(searchLower) &&
-            !r.skuCode.toLowerCase().includes(searchLower)
+            !r.skuCode.toLowerCase().includes(searchLower) &&
+            !(r.aliases ?? []).some((a) => a.toLowerCase().includes(searchLower))
           ) {
             return false;
           }
@@ -132,7 +137,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
   // 2. Active & Historical Roll / Drum / Lot Units
   app.get(
     '/api/v1/inventory/units',
-    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ')] },
+    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule(['STORE', 'PRODUCTION', 'DISPATCH'])] },
     async (request, reply) => {
       const { categoryCode, itemId, status, q, limit } = request.query as {
         categoryCode?: string;
@@ -142,8 +147,17 @@ export async function inventoryRoutes(app: FastifyInstance) {
         limit?: string;
       };
 
-      const take = Math.min(Number(limit ?? 200) || 200, 500);
+      const take = Math.min(Number(limit ?? 200) || 200, 2000);
       const search = q?.trim();
+      const aliasItemIds = search
+        ? (
+            await prisma.$queryRaw<Array<{ id: string }>>`
+              SELECT id FROM items
+              WHERE is_active = true
+                AND array_to_string(aliases, ' ') ILIKE ${`%${search}%`}
+            `
+          ).map((r) => r.id)
+        : [];
 
       const units = await prisma.stockUnit.findMany({
         where: {
@@ -164,6 +178,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
                   { companyName: { contains: search, mode: 'insensitive' } },
                   { item: { displayName: { contains: search, mode: 'insensitive' } } },
                   { item: { skuCode: { contains: search, mode: 'insensitive' } } },
+                  ...(aliasItemIds.length > 0 ? [{ itemId: { in: aliasItemIds } }] : []),
                 ],
               }
             : {}),
@@ -174,6 +189,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
               id: true,
               skuCode: true,
               displayName: true,
+              aliases: true,
               baseUom: true,
               secondaryUom: true,
               attributes: true,
@@ -450,7 +466,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
   // 5. Movement Ledger History
   app.get(
     '/api/v1/inventory/ledger',
-    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ')] },
+    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule('STORE')] },
     async (request, reply) => {
       const { movementType, categoryCode, departmentCode, q, limit } = request.query as {
         movementType?:
@@ -468,7 +484,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
         limit?: string;
       };
 
-      const take = Math.min(Number(limit ?? 150) || 150, 500);
+      const take = Math.min(Number(limit ?? 150) || 150, 2000);
       const search = q?.trim();
 
       const entries = await prisma.stockLedger.findMany({
@@ -497,6 +513,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
             select: {
               skuCode: true,
               displayName: true,
+              aliases: true,
               category: { select: { code: true, name: true } },
             },
           },
@@ -509,6 +526,56 @@ export async function inventoryRoutes(app: FastifyInstance) {
       });
 
       return replyWithRateMask(reply, request.user, { entries });
+    }
+  );
+
+  // 6. Daily / Monthly / Yearly Stock Report (Opening -> Inward -> Outward -> Closing)
+  app.get(
+    '/api/v1/inventory/reports',
+    { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule(['STORE', 'OVERVIEW'])] },
+    async (request, reply) => {
+      const q = request.query as {
+        periodType?: string;
+        date?: string;
+        month?: string;
+        year?: string;
+        yearMode?: string;
+        from?: string;
+        to?: string;
+        categoryCode?: string;
+        group?: string;
+        q?: string;
+        scope?: string;
+      };
+
+      const resolved = resolveReportPeriod({
+        periodType: q.periodType,
+        date: q.date,
+        month: q.month,
+        year: q.year,
+        yearMode: q.yearMode,
+        from: q.from,
+        to: q.to,
+      });
+      if (!resolved.ok) {
+        return reply.status(400).send({ error: resolved.error });
+      }
+
+      const scope =
+        q.scope === 'WITH_STOCK_OR_ACTIVITY' || q.scope === 'MOVEMENTS_ONLY'
+          ? q.scope
+          : 'ALL';
+
+      const report = await generateStockReport({
+        period: resolved.value,
+        categoryCode: q.categoryCode,
+        group: q.group,
+        q: q.q,
+        scope,
+        allowRates: canUserViewRates(request.user),
+      });
+
+      return reply.send(report);
     }
   );
 }
