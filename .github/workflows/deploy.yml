@@ -1,0 +1,146 @@
+name: Deploy JPS ERP to CloudPanel VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate
+
+      - name: Build Shared, API & Web bundles
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://api.cloudyai.in' }}
+        run: npm run build
+
+      - name: Run Shared & API tests
+        run: npm test
+
+      - name: Stage Web & API release bundles
+        run: |
+          rm -rf /tmp/web-bundle /tmp/api-bundle
+          mkdir -p /tmp/web-bundle /tmp/api-bundle/packages/shared /tmp/api-bundle/apps/api /tmp/api-bundle/apps/web
+
+          # Frontend static SPA bundle + dependency-free Node server for CloudPanel NODEJS app
+          cp -r apps/web/dist /tmp/web-bundle/dist
+          cp apps/web/server.mjs /tmp/web-bundle/server.mjs
+          cp apps/web/package.json /tmp/web-bundle/package.json
+
+          # Backend monorepo bundle (@jps/shared + @jps/api + prisma)
+          cp package.json package-lock.json /tmp/api-bundle/
+          cp apps/web/package.json /tmp/api-bundle/apps/web/package.json
+          cp packages/shared/package.json /tmp/api-bundle/packages/shared/package.json
+          cp -r packages/shared/dist /tmp/api-bundle/packages/shared/dist
+          cp apps/api/package.json /tmp/api-bundle/apps/api/package.json
+          cp -r apps/api/dist /tmp/api-bundle/apps/api/dist
+          cp -r apps/api/src /tmp/api-bundle/apps/api/src
+          cp -r apps/api/prisma /tmp/api-bundle/apps/api/prisma
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ secrets.VPS_PORT || '22' }}" -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync Web (cloudyai.in) & API (api.cloudyai.in) to VPS
+        env:
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          RSYNC_SSH="ssh -i ~/.ssh/id_deploy -p ${VPS_PORT}"
+
+          rsync -az --delete -e "$RSYNC_SSH" \
+            --exclude='.env' \
+            --exclude='.well-known' \
+            --exclude='logs' \
+            /tmp/web-bundle/ \
+            "${VPS_USER}@${VPS_HOST}:/home/cloudyai/htdocs/cloudyai.in/"
+
+          rsync -az --delete -e "$RSYNC_SSH" \
+            --exclude='node_modules' \
+            --exclude='apps/api/node_modules' \
+            --exclude='packages/shared/node_modules' \
+            --exclude='.env' \
+            --exclude='apps/api/.env' \
+            --exclude='.well-known' \
+            --exclude='logs' \
+            /tmp/api-bundle/ \
+            "${VPS_USER}@${VPS_HOST}:/home/cloudyai-api/htdocs/api.cloudyai.in/"
+
+      - name: Install prod deps, push Prisma schema & restart PM2 processes
+        env:
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "${VPS_PORT}" "${VPS_USER}@${VPS_HOST}" 'bash -s' << 'ENDSSH'
+          set -euo pipefail
+
+          WEB_DIR="/home/cloudyai/htdocs/cloudyai.in"
+          API_DIR="/home/cloudyai-api/htdocs/api.cloudyai.in"
+
+          if [ ! -f "$API_DIR/apps/api/.env" ]; then
+            echo "ERROR: $API_DIR/apps/api/.env missing! Run deploy/vps-setup.sh on server first."
+            exit 1
+          fi
+
+          chown -R cloudyai:cloudyai "$WEB_DIR"
+          chown -R cloudyai-api:cloudyai-api "$API_DIR"
+
+          su -s /bin/bash cloudyai-api -c "
+            set -e
+            export PATH=/usr/local/bin:/usr/bin:/bin:\$PATH
+            cd '$API_DIR'
+            npm ci
+            npm run db:generate
+            npm run db:push --workspace=@jps/api
+            pm2 describe jps-erp-api >/dev/null 2>&1 \
+              && pm2 restart jps-erp-api --update-env \
+              || pm2 start '$API_DIR/apps/api/dist/server.js' --name jps-erp-api --cwd '$API_DIR/apps/api'
+            pm2 save
+          "
+
+          su -s /bin/bash cloudyai -c "
+            set -e
+            export PATH=/usr/local/bin:/usr/bin:/bin:\$PATH
+            cd '$WEB_DIR'
+            pm2 describe jps-erp-web >/dev/null 2>&1 \
+              && pm2 restart jps-erp-web --update-env \
+              || pm2 start '$WEB_DIR/server.mjs' --name jps-erp-web --cwd '$WEB_DIR'
+            pm2 save
+          "
+
+          WEB_PORT=$(grep -E '^PORT=' "$WEB_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" || echo "3000")
+          API_PORT=$(grep -E '^PORT=' "$API_DIR/apps/api/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" || echo "4000")
+
+          sleep 3
+          curl -sf "http://127.0.0.1:${API_PORT}/health"
+          echo ""
+          curl -sf "http://127.0.0.1:${WEB_PORT}/health"
+          echo ""
+          ENDSSH

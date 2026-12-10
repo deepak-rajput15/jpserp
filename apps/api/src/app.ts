@@ -14,9 +14,23 @@ import { dispatchRoutes } from './routes/dispatch.js';
 import { ticketRoutes } from './routes/tickets.js';
 
 export async function buildApp() {
-  const app = Fastify({ logger: false });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 2 * 1024 * 1024, // Supports base64 avatar portraits & batch production payloads
+  });
 
-  await app.register(cors, { origin: true, credentials: true });
+  const rawOrigins = process.env.CORS_ORIGIN?.trim();
+  const allowedOrigins = rawOrigins
+    ? rawOrigins
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+
+  await app.register(cors, {
+    origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
+    credentials: true,
+  });
   await app.register(authPlugin);
 
   app.get('/health', async () => ({ status: 'ok', service: 'jps-erp-api' }));
