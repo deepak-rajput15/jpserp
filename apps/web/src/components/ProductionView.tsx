@@ -265,8 +265,8 @@ export function ProductionView({ user }: { user: SessionUser }) {
   }
 
   return (
-    <div className={tab === 'new_job' ? 'space-y-5 pb-6' : 'h-full min-h-0 flex flex-col gap-4'}>
-      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className={tab === 'new_job' ? 'space-y-4 pb-6' : 'h-full min-h-0 flex flex-col gap-2.5'}>
+      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {[
           { id: 'overview' as const, label: 'Production & Yield', sub: 'All Jobs & Machine Output', icon: Gauge, active: 'border-indigo-600 bg-indigo-50/70 text-indigo-900' },
           { id: 'new_job' as const, label: '+ Log Production Run', sub: 'Consume → Produce + Wastage', icon: Factory, active: 'border-emerald-600 bg-emerald-50/70 text-emerald-900' },
@@ -282,15 +282,15 @@ export function ProductionView({ user }: { user: SessionUser }) {
                 setBanner(null);
                 setTab(t.id);
               }}
-              className={`text-left rounded-2xl border p-3.5 transition-all ${
-                act ? `${t.active} ring-4 ring-slate-900/5` : 'bg-white border-slate-200 hover:border-slate-300'
+              className={`text-left rounded-xl border py-2 px-3 transition-all cursor-pointer ${
+                act ? `${t.active} ring-2 ring-slate-900/5` : 'bg-white border-slate-200 hover:border-slate-300'
               }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold">{t.label}</span>
-                <Icon className="w-4 h-4 opacity-80" />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-bold truncate">{t.label}</span>
+                <Icon className="w-4 h-4 opacity-80 shrink-0" />
               </div>
-              <div className="text-xs opacity-75 mt-1">{t.sub}</div>
+              <div className="text-[11px] opacity-75 mt-0.5 truncate">{t.sub}</div>
             </button>
           );
         })}
@@ -300,28 +300,28 @@ export function ProductionView({ user }: { user: SessionUser }) {
 
       {/* TAB 1: OVERVIEW */}
       {tab === 'overview' && (
-        <div className="flex-1 min-h-0 flex flex-col gap-4">
+        <div className="flex-1 min-h-0 flex flex-col gap-2.5">
           {analytics && (
-            <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-white rounded-2xl border border-slate-200/90 p-4">
-                <div className="text-xs text-slate-500">Total Production Runs</div>
-                <div className="text-xl font-bold tabular-nums mt-1">{analytics.summary.jobCount}</div>
+            <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="bg-white rounded-xl border border-slate-200/90 py-2 px-3">
+                <div className="text-[11px] text-slate-500">Total Production Runs</div>
+                <div className="text-base font-bold tabular-nums mt-0.5">{analytics.summary.jobCount}</div>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200/90 p-4">
-                <div className="text-xs text-slate-500">Total Output Produced</div>
-                <div className="text-xl font-bold tabular-nums text-emerald-700 mt-1">
+              <div className="bg-white rounded-xl border border-slate-200/90 py-2 px-3">
+                <div className="text-[11px] text-slate-500">Total Output Produced</div>
+                <div className="text-base font-bold tabular-nums text-emerald-700 mt-0.5">
                   {analytics.summary.totalOutputKg.toLocaleString()} kg
                 </div>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200/90 p-4">
-                <div className="text-xs text-slate-500">Average Yield %</div>
-                <div className="text-xl font-bold tabular-nums text-indigo-700 mt-1">
+              <div className="bg-white rounded-xl border border-slate-200/90 py-2 px-3">
+                <div className="text-[11px] text-slate-500">Average Yield %</div>
+                <div className="text-base font-bold tabular-nums text-indigo-700 mt-0.5">
                   {analytics.summary.avgYieldPercent}%
                 </div>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200/90 p-4">
-                <div className="text-xs text-slate-500">Total Scrap / Wastage</div>
-                <div className="text-xl font-bold tabular-nums text-amber-700 mt-1">
+              <div className="bg-white rounded-xl border border-slate-200/90 py-2 px-3">
+                <div className="text-[11px] text-slate-500">Total Scrap / Wastage</div>
+                <div className="text-base font-bold tabular-nums text-amber-700 mt-0.5">
                   {analytics.summary.totalWastageKg.toLocaleString()} kg ({analytics.summary.avgWastagePercent}%)
                 </div>
               </div>

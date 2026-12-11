@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   DEPARTMENT_LABELS,
   hasPermission,
   type DepartmentCode,
 } from '@jps/shared';
 import {
+  ChevronDown,
+  ChevronRight,
   FileText,
   Plus,
+  Search,
   Trash2,
   Send,
   Printer,
@@ -15,22 +18,29 @@ import {
   X,
   Clock,
   Settings,
+  Building2,
+  Phone,
+  Mail,
+  MapPin,
+  User,
 } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { formatBuyerAddress, type CompanyProfile } from './CompanySettingsView';
 import { UserAvatar } from './erp/UserAvatar';
 import {
-  ERP_CONTROL_CLS,
   ErpBanner,
   ErpField,
   ErpFormFooter,
+  ErpFormModal,
   ErpFormSection,
   ErpFormShell,
   ErpInput,
   ErpSearchSelect,
   ErpSelect,
+  ErpTextarea,
+  erpControlClass,
 } from './erp/ErpFormKit';
-import { ErpPagination, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 
 type PoTab = 'list' | 'create';
 type PricingMode = 'LAST_PURCHASE' | 'JPS_DECIDED' | 'BLANK';
@@ -162,10 +172,10 @@ interface EditablePoLine {
 }
 
 const STATUS_BADGE: Record<PurchaseOrderRow['status'], { label: string; cls: string }> = {
-  PENDING_APPROVAL: { label: 'Pending Admin Approval', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
-  APPROVED_TO_SEND: { label: 'Approved — Ready to Send', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
-  RELEASED: { label: 'Released to Vendor', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-  PARTIAL_RECEIVED: { label: 'Partial Received', cls: 'bg-purple-50 text-purple-800 border-purple-200' },
+  PENDING_APPROVAL: { label: 'Pending Approval', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  APPROVED_TO_SEND: { label: 'Ready to Send', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
+  RELEASED: { label: 'Released', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+  PARTIAL_RECEIVED: { label: 'Partial Recd', cls: 'bg-purple-50 text-purple-800 border-purple-200' },
   COMPLETED: { label: 'Completed', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
   CANCELLED: { label: 'Cancelled', cls: 'bg-red-50 text-red-700 border-red-200' },
 };
@@ -267,6 +277,8 @@ export function PurchaseOrdersView({
   const [tab, setTab] = useState<PoTab>('list');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
+  const [poSearch, setPoSearch] = useState<string>('');
+  const [expandedPoIds, setExpandedPoIds] = useState<Record<string, boolean>>({});
   const [orders, setOrders] = useState<PurchaseOrderRow[]>([]);
   const [items, setItems] = useState<ItemOption[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
@@ -302,6 +314,7 @@ export function PurchaseOrdersView({
   const [supplierEmail, setSupplierEmail] = useState('');
   const [supplierGstin, setSupplierGstin] = useState('');
   const [supplierAddress, setSupplierAddress] = useState('');
+  const [showVendorOverride, setShowVendorOverride] = useState(false);
   const [poNumber, setPoNumber] = useState('');
   const [poDate, setPoDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
@@ -322,7 +335,42 @@ export function PurchaseOrdersView({
   const canSend = hasPermission(user, 'PO_SEND');
   const canReceive = hasPermission(user, 'PO_RECEIVE');
   const canEditCompany = hasPermission(user, 'COMPANY_SETTINGS_EDIT');
-  const poPagination = usePagination(orders, 10);
+
+  const filteredOrders = useMemo(() => {
+    const q = poSearch.trim().toLowerCase();
+    if (!q) return orders;
+    return orders.filter((po) => {
+      if (po.poNumber.toLowerCase().includes(q)) return true;
+      if (po.supplier.name.toLowerCase().includes(q)) return true;
+      if (po.supplier.partyCode.toLowerCase().includes(q)) return true;
+      if ((po.referenceNo || '').toLowerCase().includes(q)) return true;
+      return po.items.some(
+        (it) =>
+          (it.descriptionOverride || it.item.displayName).toLowerCase().includes(q) ||
+          it.item.skuCode.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, poSearch]);
+
+  const poPagination = usePagination(filteredOrders, 25);
+
+  const togglePoExpand = (id: string) => {
+    setExpandedPoIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allPagedExpanded =
+    poPagination.pagedItems.length > 0 &&
+    poPagination.pagedItems.every((po) => Boolean(expandedPoIds[po.id]));
+
+  const toggleExpandAllPaged = () => {
+    if (allPagedExpanded) {
+      setExpandedPoIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const po of poPagination.pagedItems) next[po.id] = true;
+      setExpandedPoIds(next);
+    }
+  };
 
   async function loadOrders() {
     try {
@@ -416,6 +464,7 @@ export function PurchaseOrdersView({
     setSupplierEmail('');
     setSupplierGstin('');
     setSupplierAddress('');
+    setShowVendorOverride(false);
     setGstType('INTRA');
     setFreightCharges('0');
     setPaymentTerms(companyProfile?.defaultPaymentTerms || '');
@@ -628,13 +677,13 @@ export function PurchaseOrdersView({
   const createTotals = computePoTotals(lines, freightCharges);
 
   return (
-    <div className={tab === 'list' ? 'h-full min-h-0 flex flex-col gap-4' : 'space-y-5 pb-6'}>
+    <div className="h-full min-h-0 flex flex-col gap-2.5">
       {/* Fixed Top Bar Switcher */}
-      <div className="shrink-0 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+      <div className="shrink-0 bg-white rounded-xl border border-slate-200/90 py-2.5 px-3.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => { setBanner(null); setTab('list'); }}
-            className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               tab === 'list' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
@@ -643,7 +692,7 @@ export function PurchaseOrdersView({
           {canCreate && (
             <button
               onClick={() => { setBanner(null); setTab('create'); }}
-              className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 tab === 'create' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
               }`}
             >
@@ -655,9 +704,10 @@ export function PurchaseOrdersView({
         {tab === 'list' && (
           <div className="flex flex-wrap items-center gap-2">
             <ErpSelect
+              uiSize="sm"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="!h-9 !text-xs min-w-[175px]"
+              wrapperClassName="min-w-[165px]"
             >
               <option value="ALL">All Statuses</option>
               <option value="PENDING_APPROVAL">Pending Admin Approval</option>
@@ -667,898 +717,1201 @@ export function PurchaseOrdersView({
               <option value="COMPLETED">Completed</option>
             </ErpSelect>
             <ErpSelect
+              uiSize="sm"
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
-              className="!h-9 !text-xs min-w-[190px]"
+              wrapperClassName="min-w-[175px]"
             >
               <option value="ALL">All Departments</option>
               {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
             </ErpSelect>
+            <div className="relative w-52">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={poSearch}
+                onChange={(e) => setPoSearch(e.target.value)}
+                placeholder="Search PO, Supplier, Item..."
+                className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
+              />
+            </div>
           </div>
         )}
       </div>
 
       <ErpBanner banner={banner} />
 
-      {/* TAB 1: PO LIST (Fixed Header + Scrollable Cards + Pinned Pagination) */}
+      {/* TAB 1: COMPACT PO REGISTER (1 Row / PO + Expandable 10+ Item Drawer + Fixed Headers + Pagination) */}
       {tab === 'list' && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs flex-1 min-h-[240px] flex flex-col overflow-hidden">
-          <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
-            <span className="font-bold text-slate-800">Purchase Order Register ({orders.length})</span>
-            <span>Admin OK/Amend → Send PO → Store GRN</span>
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-slate-50/40">
-            {poPagination.pagedItems.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-400">
-                No Purchase Orders matching current filters.
+        <ErpTableCard
+          pagination={poPagination}
+          itemLabel="purchase orders"
+          header={
+            <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="font-bold text-slate-800">
+                Purchase Order Register ({filteredOrders.length})
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="hidden md:inline text-[11px] text-slate-500">
+                  Admin OK/Amend → Send PO → Store GRN • Click any row to expand line items
+                </span>
+                {poPagination.pagedItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleExpandAllPaged}
+                    className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                  >
+                    {allPagedExpanded ? 'Collapse All Lines' : 'Expand All Lines'}
+                  </button>
+                )}
               </div>
-            ) : (
-              poPagination.pagedItems.map((po) => {
-              const badge = STATUS_BADGE[po.status];
-              const totalOrd = po.items.reduce((s, i) => s + Number(i.orderedQty), 0);
-              const totalPend = po.items.reduce((s, i) => s + Number(i.pendingQty), 0);
-              return (
-                <div key={po.id} className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 sm:p-5 space-y-3">
-                  <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-base font-bold font-mono text-indigo-700">{po.poNumber}</span>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${badge.cls}`}>
-                          {badge.label}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-700">
-                          Dept: {DEPARTMENT_LABELS[po.concernedDepartment]}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-600 mt-1 space-y-0.5">
-                        <div>
-                          Supplier: <strong>{po.supplier.name}</strong>{' '}
-                          <span className="font-mono text-[11px] text-slate-500">({po.supplier.partyCode})</span>
-                          {(po.supplierGstin || po.supplier.gstin) ? ` • GSTIN: ${po.supplierGstin || po.supplier.gstin}` : ''}
-                          {' • '}Date: {po.poDate.slice(0, 10)}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {po.supplierContactName ? `Contact: ${po.supplierContactName}` : 'Contact: —'}
-                          {(po.supplierPhone || po.supplier.contacts?.[0]?.phone) ? ` (${po.supplierPhone || po.supplier.contacts?.[0]?.phone})` : ''}
-                          {(po.supplierEmail || po.supplier.email) ? ` • ${po.supplierEmail || po.supplier.email}` : ''}
-                          {(po.supplierAddress || formatPartyAddress(po.supplier)) ? ` • ${po.supplierAddress || formatPartyAddress(po.supplier)}` : ''}
-                        </div>
-                      </div>
-                      {po.amendmentNote && (
-                        <div className="text-xs text-sky-700 mt-1 bg-sky-50 inline-block px-2 py-0.5 rounded">
-                          Approval Note: {po.amendmentNote}
-                        </div>
-                      )}
-                    </div>
+            </div>
+          }
+        >
+          <table className="w-full table-fixed text-left border-collapse text-xs">
+            <thead className={ERP_STICKY_THEAD_CLS}>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
+                <th className="w-[116px] py-2 px-2 font-semibold truncate">PO &amp; Date</th>
+                <th className="py-2 px-2 font-semibold truncate">Supplier &amp; Dept</th>
+                <th className="py-2 px-2 font-semibold truncate">Line Items</th>
+                <th className="w-[104px] py-2 px-2 font-semibold text-right truncate">Qty / GRNs</th>
+                {user.effectiveCanViewRates && (
+                  <th className="w-[108px] py-2 px-2 font-semibold text-right truncate">Grand Total</th>
+                )}
+                <th className="w-[112px] py-2 px-2 font-semibold truncate">Status &amp; Owner</th>
+                <th className="w-[216px] py-2 px-2 font-semibold text-right truncate">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {poPagination.pagedItems.length === 0 ? (
+                <tr>
+                  <td colSpan={user.effectiveCanViewRates ? 7 : 6} className="py-12 text-center text-sm text-slate-400">
+                    No Purchase Orders matching current filters.
+                  </td>
+                </tr>
+              ) : (
+                poPagination.pagedItems.map((po) => {
+                  const badge = STATUS_BADGE[po.status];
+                  const isExpanded = Boolean(expandedPoIds[po.id]);
+                  const totalOrd = po.items.reduce((s, i) => s + Number(i.orderedQty), 0);
+                  const totalPend = po.items.reduce((s, i) => s + Number(i.pendingQty), 0);
+                  const totals = computePoTotals(po.items, po.freightCharges);
+                  const firstDesc = po.items[0]
+                    ? po.items[0].descriptionOverride || po.items[0].item.displayName
+                    : 'No items';
+                  const extraCount = po.items.length - 1;
+                  const colCount = user.effectiveCanViewRates ? 7 : 6;
 
-                    <div className="flex flex-wrap md:flex-nowrap items-center gap-2 shrink-0">
-                      {canApproveAmend && (po.status === 'PENDING_APPROVAL' || po.status === 'APPROVED_TO_SEND') && (
-                        <button
-                          onClick={() => openAmendModal(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          {po.status === 'PENDING_APPROVAL' ? 'OK / Amend' : 'Amend'}
-                        </button>
-                      )}
-
-                      {canSend && po.status === 'APPROVED_TO_SEND' && (
-                        <button
-                          onClick={() => handleSendPo(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Send className="w-3.5 h-3.5" /> Send PO
-                        </button>
-                      )}
-                      {po.status === 'PENDING_APPROVAL' && !canApproveAmend && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs whitespace-nowrap shrink-0">
-                          <Clock className="w-3.5 h-3.5" /> Awaiting Approval
-                        </span>
-                      )}
-
-                      {canReceive && (po.status === 'RELEASED' || po.status === 'PARTIAL_RECEIVED') && (
-                        <button
-                          onClick={() => openReceiveModal(po)}
-                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <PackageCheck className="w-3.5 h-3.5" /> Receive (GRN)
-                        </button>
-                      )}
-
-                      <button
-                        onClick={() => setPrintPo(po)}
-                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0"
+                  return (
+                    <React.Fragment key={po.id}>
+                      <tr
+                        onClick={() => togglePoExpand(po.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isExpanded ? 'bg-indigo-50/40' : 'hover:bg-slate-50/90'
+                        }`}
                       >
-                        <Printer className="w-3.5 h-3.5" /> Print / PDF
-                      </button>
-                    </div>
-                  </div>
+                        <td className="py-2 px-2 align-middle overflow-hidden">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="p-0.5 rounded hover:bg-slate-200/70 text-slate-500 shrink-0">
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-indigo-600" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-mono font-bold text-indigo-700 leading-tight truncate" title={po.poNumber}>
+                                {po.poNumber}
+                              </div>
+                              <div className="text-[10px] text-slate-400 tabular-nums leading-tight truncate">
+                                {po.poDate.slice(0, 10)}
+                                {po.referenceNo ? ` • ${po.referenceNo}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
 
-                  <div className="overflow-x-auto border border-slate-100 rounded-xl">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-100 text-slate-500">
-                          <th className="py-2 px-3">S.No</th>
-                          <th className="py-2 px-3">Description</th>
-                          <th className="py-2 px-3">HSN</th>
-                          <th className="py-2 px-3 text-right">Unit Price</th>
-                          <th className="py-2 px-3 text-right">Ordered</th>
-                          <th className="py-2 px-3 text-right">GST</th>
-                          <th className="py-2 px-3 text-right">Line Total</th>
-                          <th className="py-2 px-3 text-right">Recd / Pending</th>
-                          <th className="py-2 px-3">Tolerance</th>
+                        <td className="py-2 px-2 align-middle overflow-hidden">
+                          <div className="font-semibold text-slate-900 truncate" title={`${po.supplier.name} (${po.supplier.partyCode})`}>
+                            {po.supplier.name}{' '}
+                            <span className="font-mono text-[10px] font-normal text-slate-500">
+                              ({po.supplier.partyCode})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 mt-0.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-700 truncate max-w-full">
+                              {DEPARTMENT_LABELS[po.concernedDepartment]}
+                            </span>
+                          </div>
+                          {(po.supplierContactName || po.supplierPhone) && (
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {[po.supplierContactName, po.supplierPhone].filter(Boolean).join(' • ')}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-2 px-2 align-middle overflow-hidden">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold shrink-0">
+                              {po.items.length} {po.items.length === 1 ? 'Item' : 'Items'}
+                            </span>
+                            <span className="text-[11px] text-slate-700 truncate min-w-0" title={firstDesc}>
+                              {firstDesc}
+                            </span>
+                          </div>
+                          {extraCount > 0 && (
+                            <div className="text-[10px] text-indigo-600 font-medium mt-0.5 truncate">
+                              +{extraCount} more · click to view
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-2 px-2 align-middle text-right font-mono tabular-nums overflow-hidden">
+                          <div className="font-semibold text-slate-800 truncate">{totalOrd} ord</div>
+                          <div className="text-[10px] truncate">
+                            {totalPend > 0 ? (
+                              <span className="text-amber-700 font-semibold">{totalPend} pend</span>
+                            ) : (
+                              <span className="text-emerald-700 font-semibold">All Recd</span>
+                            )}
+                            <span className="text-slate-400"> · {po.receipts.length} GRN</span>
+                          </div>
+                        </td>
+
+                        {user.effectiveCanViewRates && (
+                          <td className="py-2 px-2 align-middle text-right font-mono font-bold text-slate-900 tabular-nums overflow-hidden">
+                            <div className="truncate">
+                              {totals.grandTotal > 0 ? `₹${formatInr(totals.grandTotal)}` : '—'}
+                            </div>
+                            {totals.hasOpenRate && (
+                              <div className="text-[10px] font-sans font-normal text-slate-400 truncate">
+                                {totals.grandTotal > 0 ? '+ open rate' : 'Open / Blank'}
+                              </div>
+                            )}
+                          </td>
+                        )}
+
+                        <td className="py-2 px-2 align-middle overflow-hidden">
+                          <span
+                            className={`inline-block max-w-full truncate px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badge.cls}`}
+                            title={badge.label}
+                          >
+                            {badge.label}
+                          </span>
+                          <div className="flex items-center gap-1 mt-1 text-[10px] text-slate-500 min-w-0">
+                            {po.requestedBy && (
+                              <UserAvatar
+                                name={po.requestedBy.name}
+                                avatarUrl={po.requestedBy.avatarUrl}
+                                size="xs"
+                              />
+                            )}
+                            <span className="truncate min-w-0" title={po.requestedBy?.name || '—'}>
+                              {po.requestedBy?.name || '—'}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td
+                          className="py-2 px-2 align-middle text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            {canApproveAmend && (po.status === 'PENDING_APPROVAL' || po.status === 'APPROVED_TO_SEND') && (
+                              <button
+                                onClick={() => openAmendModal(po)}
+                                className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                {po.status === 'PENDING_APPROVAL' ? 'OK / Amend' : 'Amend'}
+                              </button>
+                            )}
+
+                            {canSend && po.status === 'APPROVED_TO_SEND' && (
+                              <button
+                                onClick={() => handleSendPo(po)}
+                                className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <Send className="w-3 h-3" /> Send PO
+                              </button>
+                            )}
+
+                            {canReceive && (po.status === 'RELEASED' || po.status === 'PARTIAL_RECEIVED') && (
+                              <button
+                                onClick={() => openReceiveModal(po)}
+                                className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <PackageCheck className="w-3 h-3" /> Receive
+                              </button>
+                            )}
+
+                            <button
+                              onClick={() => setPrintPo(po)}
+                              title="Print / Download PO PDF"
+                              className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              <Printer className="w-3 h-3" /> PDF
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* EXPANDED LINE-ITEMS & SUPPLIER DETAILS DRAWER (SCROLLABLE FOR 10+ ITEMS) */}
+                      {isExpanded && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={colCount} className="p-2.5 sm:px-4 sm:py-3">
+                            <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden min-w-0 space-y-0">
+                              {/* Meta Strip */}
+                              <div className="px-3.5 py-2 bg-slate-50/90 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                                <div>
+                                  <strong>Supplier:</strong> {po.supplier.name}
+                                  {(po.supplierGstin || po.supplier.gstin) ? ` • GSTIN: ${po.supplierGstin || po.supplier.gstin}` : ''}
+                                  {(po.supplierEmail || po.supplier.email) ? ` • ${po.supplierEmail || po.supplier.email}` : ''}
+                                  {(po.supplierAddress || formatPartyAddress(po.supplier)) ? ` • ${po.supplierAddress || formatPartyAddress(po.supplier)}` : ''}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span>
+                                    Approved: <strong>{po.approvedBy?.name || 'Pending'}</strong> · Sent: <strong>{po.sentBy?.name || 'Pending'}</strong>
+                                  </span>
+                                  {po.paymentTerms && (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">
+                                      Payment: {po.paymentTerms}
+                                    </span>
+                                  )}
+                                  {po.amendmentNote && (
+                                    <span className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-medium">
+                                      Note: {po.amendmentNote}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Scrollable Line Items Table (caps height cleanly even for 20+ items!) */}
+                              <div className="max-h-60 overflow-y-auto overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
+                                    <tr>
+                                      <th className="py-1.5 px-3">S.No</th>
+                                      <th className="py-1.5 px-3">Description</th>
+                                      <th className="py-1.5 px-3">HSN</th>
+                                      <th className="py-1.5 px-3 text-right">Unit Price</th>
+                                      <th className="py-1.5 px-3 text-right">Ordered</th>
+                                      <th className="py-1.5 px-3 text-right">GST</th>
+                                      <th className="py-1.5 px-3 text-right">Line Total</th>
+                                      <th className="py-1.5 px-3 text-right">Recd / Pending</th>
+                                      <th className="py-1.5 px-3">Tolerance</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {po.items.map((it) => {
+                                      const taxable =
+                                        it.pricingMode !== 'BLANK' && it.unitPrice != null
+                                          ? Number(it.unitPrice) * Number(it.orderedQty)
+                                          : null;
+                                      const gstPct = Number(it.gstRate ?? 18);
+                                      const lineTot = taxable != null ? taxable * (1 + gstPct / 100) : null;
+                                      return (
+                                        <tr key={it.id} className="hover:bg-slate-50/80">
+                                          <td className="py-1.5 px-3 font-mono">{it.sNo}</td>
+                                          <td className="py-1.5 px-3 font-medium text-slate-800">
+                                            {it.descriptionOverride || it.item.displayName}
+                                          </td>
+                                          <td className="py-1.5 px-3 font-mono text-slate-500">{it.hsnCode || '—'}</td>
+                                          <td className="py-1.5 px-3 text-right font-mono">
+                                            {it.pricingMode === 'BLANK' ? null : (
+                                              <div className="inline-flex items-center justify-end gap-1.5">
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-medium text-slate-600">
+                                                  {it.pricingMode === 'LAST_PURCHASE' ? 'Last Purchase' : 'JPS Decided'}
+                                                </span>
+                                                <span className="font-semibold text-slate-900">
+                                                  {it.unitPrice != null
+                                                    ? `₹${it.unitPrice}`
+                                                    : user.effectiveCanViewRates
+                                                      ? ''
+                                                      : 'Masked'}
+                                                </span>
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-right font-mono">{Number(it.orderedQty)} {it.uom}</td>
+                                          <td className="py-1.5 px-3 text-right font-mono text-slate-600">{gstPct}%</td>
+                                          <td className="py-1.5 px-3 text-right font-mono font-semibold text-slate-800">
+                                            {it.pricingMode === 'BLANK'
+                                              ? null
+                                              : lineTot != null && user.effectiveCanViewRates
+                                                ? `₹${formatInr(lineTot)}`
+                                                : user.effectiveCanViewRates ? '' : 'Masked'}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-right font-mono">
+                                            <span className="text-emerald-700">{Number(it.receivedQty)}</span> /{' '}
+                                            <span className={Number(it.pendingQty) > 0 ? 'text-amber-700 font-bold' : 'text-slate-400'}>
+                                              {Number(it.pendingQty)}
+                                            </span>
+                                          </td>
+                                          <td className="py-1.5 px-3 text-slate-500">{it.tolerance || '—'}</td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {po.receipts.length > 0 && (
+                                <div className="px-3.5 py-2 bg-emerald-50/50 border-t border-slate-200/80 flex flex-wrap items-center gap-2 text-[11px] text-emerald-900">
+                                  <span className="font-semibold">GRNs Received ({po.receipts.length}):</span>
+                                  {po.receipts.map((rec) => (
+                                    <span key={rec.id} className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px]">
+                                      {rec.invoiceDetail} • Qty {Number(rec.qtyReceived)} {rec.stockUnit?.rollNo ? `(${rec.stockUnit.rollNo})` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {po.items.map((it) => {
-                          const taxable = it.pricingMode !== 'BLANK' && it.unitPrice != null
-                            ? Number(it.unitPrice) * Number(it.orderedQty)
-                            : null;
-                          const gstPct = Number(it.gstRate ?? 18);
-                          const lineTot = taxable != null ? taxable * (1 + gstPct / 100) : null;
-                          return (
-                            <tr key={it.id}>
-                              <td className="py-2 px-3 font-mono">{it.sNo}</td>
-                              <td className="py-2 px-3 font-medium text-slate-800">
-                                {it.descriptionOverride || it.item.displayName}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-slate-500">{it.hsnCode || '—'}</td>
-                              <td className="py-2 px-3 text-right font-mono">
-                                {it.pricingMode === 'BLANK' ? null : (
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-medium text-slate-600">
-                                      {it.pricingMode === 'LAST_PURCHASE' ? 'Last Purchase' : 'JPS Decided'}
-                                    </span>
-                                    <span className="font-semibold text-slate-900">
-                                      {it.unitPrice != null
-                                        ? `₹${it.unitPrice}`
-                                        : user.effectiveCanViewRates
-                                          ? ''
-                                          : 'Masked'}
-                                    </span>
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono">{Number(it.orderedQty)} {it.uom}</td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-600">{gstPct}%</td>
-                              <td className="py-2 px-3 text-right font-mono font-semibold text-slate-800">
-                                {it.pricingMode === 'BLANK'
-                                  ? null
-                                  : lineTot != null && user.effectiveCanViewRates
-                                    ? `₹${formatInr(lineTot)}`
-                                    : user.effectiveCanViewRates ? '' : 'Masked'}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono">
-                                <span className="text-emerald-700">{Number(it.receivedQty)}</span> /{' '}
-                                <span className={Number(it.pendingQty) > 0 ? 'text-amber-700 font-bold' : 'text-slate-400'}>
-                                  {Number(it.pendingQty)}
-                                </span>
-                              </td>
-                              <td className="py-2 px-3 text-slate-500">{it.tolerance || '—'}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
-                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                      {po.requestedBy && (
-                        <UserAvatar
-                          name={po.requestedBy.name}
-                          avatarUrl={po.requestedBy.avatarUrl}
-                          size="xs"
-                        />
                       )}
-                      <span>
-                        Requested: {po.requestedBy?.name || '—'} • Approved: {po.approvedBy?.name || 'Pending'} • Sent: {po.sentBy?.name || 'Pending'}
-                        {po.paymentTerms ? ` • Payment: ${po.paymentTerms}` : ''}
-                      </span>
-                    </span>
-                    <span className="font-mono text-slate-700">
-                      Total Ordered: {totalOrd} | Pending: {totalPend}
-                      {user.effectiveCanViewRates && (() => {
-                        const t = computePoTotals(po.items, po.freightCharges);
-                        return t.grandTotal > 0 ? ` | Grand Total: ₹${formatInr(t.grandTotal)}` : '';
-                      })()}
-                      {` | GRNs: ${po.receipts.length}`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })
-            )}
-          </div>
-          <ErpPagination pagination={poPagination} itemLabel="purchase orders" />
-        </div>
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </ErpTableCard>
       )}
 
       {/* TAB 2: UNIFIED PREMIUM RAISE PO FORM */}
       {tab === 'create' && (
-        <ErpFormShell
-          title="Raise Purchase Order"
-          subtitle="Concerned Department submits PO → Admin OK/Amend → Purchase releases PO"
-          badge={`Buyer: ${companyProfile?.legalName || 'JPS Packaging Pvt. Ltd.'}`}
-          rightAction={
-            canEditCompany && onOpenCompanySettings ? (
-              <button
-                type="button"
-                onClick={onOpenCompanySettings}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700"
-              >
-                <Settings className="w-3.5 h-3.5" /> Edit Buyer Header
-              </button>
-            ) : undefined
-          }
-          onSubmit={handleSubmitPo}
+        <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 pb-6">
+          <ErpFormShell
+            title="Raise Purchase Order"
+            subtitle="Concerned Department submits PO → Admin OK/Amend → Purchase releases PO"
+            badge={`Buyer: ${companyProfile?.legalName || 'JPS Packaging Pvt. Ltd.'}`}
+            icon={<FileText className="w-4 h-4" />}
+            rightAction={
+              canEditCompany && onOpenCompanySettings ? (
+                <button
+                  type="button"
+                  onClick={onOpenCompanySettings}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer shadow-2xs transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5" /> Edit Buyer Header
+                </button>
+              ) : undefined
+            }
+            onSubmit={handleSubmitPo}
+          >
+            <ErpFormSection
+              step={1}
+              compact
+              title="Department, Supplier & Commercial Schedule"
+              subtitle="Vendor details & GST Supply Type (CGST+SGST vs IGST) auto-load cleanly when you select a supplier"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                <ErpField label="Concerned Department" required className="lg:col-span-3">
+                  <ErpSelect
+                    value={concernedDept}
+                    onChange={(e) => setConcernedDept(e.target.value as DepartmentCode)}
+                  >
+                    {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>{v}</option>
+                    ))}
+                  </ErpSelect>
+                </ErpField>
+
+                <ErpField
+                  label="Supplier (Vendor)"
+                  required
+                  hint={selectedSupplier ? selectedSupplier.partyCode : undefined}
+                  className="lg:col-span-5"
+                >
+                  <ErpSearchSelect
+                    required
+                    options={supplierOptions}
+                    value={supplierId}
+                    placeholder="Search supplier by name, code, city, PIN or GST..."
+                    onChange={async (sid) => {
+                      setSupplierId(sid);
+                      setShowVendorOverride(false);
+                      const found = suppliers.find((s) => s.id === sid);
+                      const primary = found?.contacts?.find((c) => c.isPrimary) || found?.contacts?.[0];
+                      setSupplierContact(primary?.name || '');
+                      setSupplierPhone(primary?.phone || '');
+                      setSupplierEmail(found?.email || primary?.email || '');
+                      setSupplierGstin(found?.gstin || '');
+                      setSupplierAddress(formatPartyAddress(found));
+                      setGstType(
+                        detectGstType(
+                          companyProfile?.gstin,
+                          companyProfile?.state,
+                          found?.gstin,
+                          found?.state
+                        )
+                      );
+                      for (let i = 0; i < lines.length; i++) {
+                        await updateCreateLine(i, {}, sid);
+                      }
+                    }}
+                  />
+                </ErpField>
+
+                <ErpField label="PO Number" hint="Auto if blank" className="lg:col-span-2">
+                  <ErpInput
+                    type="text"
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                    placeholder="e.g. PO-24-25-015"
+                    className="uppercase placeholder:normal-case font-mono"
+                  />
+                </ErpField>
+
+                <ErpField label="PO Date" required className="lg:col-span-2">
+                  <ErpInput
+                    type="date"
+                    required
+                    value={poDate}
+                    onChange={(e) => setPoDate(e.target.value)}
+                  />
+                </ErpField>
+              </div>
+
+              {/* Verified Vendor Identity Card (replaces 5 flat input rows with clean summary + optional override) */}
+              {selectedSupplier ? (
+                <div className="rounded-xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/60 via-slate-50/80 to-white px-3.5 py-2.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                        <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                        {selectedSupplier.name}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-indigo-200/80 font-mono text-[11px] font-semibold text-indigo-700">
+                        {selectedSupplier.partyCode}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 font-mono text-[11px] text-slate-700">
+                        GSTIN: {supplierGstin || 'Unregistered'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                        {gstType === 'INTRA' ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST)'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowVendorOverride((v) => !v)}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer transition-colors"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      {showVendorOverride ? 'Done Editing' : 'Edit Vendor Info'}
+                    </button>
+                  </div>
+
+                  {!showVendorOverride ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 text-xs text-slate-600">
+                      <div className="lg:col-span-3 flex items-center gap-1.5 min-w-0">
+                        <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate" title={supplierContact || 'No contact name'}>
+                          {supplierContact || '—'}
+                        </span>
+                      </div>
+                      <div className="lg:col-span-2 flex items-center gap-1.5 min-w-0 font-mono">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{supplierPhone || '—'}</span>
+                      </div>
+                      <div className="lg:col-span-3 flex items-center gap-1.5 min-w-0">
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate" title={supplierEmail || 'No email'}>
+                          {supplierEmail || '—'}
+                        </span>
+                      </div>
+                      <div className="lg:col-span-4 flex items-center gap-1.5 min-w-0">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate" title={supplierAddress || 'No address'}>
+                          {supplierAddress || '—'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pt-2 border-t border-indigo-200/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+                      <ErpField label="Contact Person" className="lg:col-span-3">
+                        <ErpInput
+                          type="text"
+                          value={supplierContact}
+                          onChange={(e) => setSupplierContact(e.target.value)}
+                          placeholder="e.g. MR VIKRANT GOLA"
+                          className="!h-9 !text-xs !bg-white"
+                        />
+                      </ErpField>
+                      <ErpField label="Contact Phone" className="lg:col-span-3">
+                        <ErpInput
+                          type="text"
+                          value={supplierPhone}
+                          onChange={(e) => setSupplierPhone(e.target.value)}
+                          placeholder="98XXXXXXXX"
+                          className="!h-9 !text-xs !bg-white font-mono"
+                        />
+                      </ErpField>
+                      <ErpField label="Email" className="lg:col-span-3">
+                        <ErpInput
+                          type="email"
+                          value={supplierEmail}
+                          onChange={(e) => setSupplierEmail(e.target.value)}
+                          placeholder="supplier@domain.com"
+                          className="!h-9 !text-xs !bg-white"
+                        />
+                      </ErpField>
+                      <ErpField label="GSTIN" className="lg:col-span-3">
+                        <ErpInput
+                          type="text"
+                          value={supplierGstin}
+                          onChange={(e) => {
+                            setSupplierGstin(e.target.value);
+                            setGstType(
+                              detectGstType(
+                                companyProfile?.gstin,
+                                companyProfile?.state,
+                                e.target.value,
+                                selectedSupplier?.state
+                              )
+                            );
+                          }}
+                          placeholder="24AABCS1429B1Z5"
+                          className="!h-9 !text-xs uppercase placeholder:normal-case font-mono !bg-white"
+                        />
+                      </ErpField>
+                      <ErpField label="Address & PIN" className="sm:col-span-2 lg:col-span-12">
+                        <ErpInput
+                          type="text"
+                          value={supplierAddress}
+                          onChange={(e) => setSupplierAddress(e.target.value)}
+                          placeholder="Street / Plot, Industrial Area, City, State - PIN"
+                          className="!h-9 !text-xs !bg-white"
+                        />
+                      </ErpField>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-500">
+                  <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>Select a Vendor above to verify Contact Person, Phone, Email, GSTIN, Address &amp; PIN automatically.</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                <ErpField label="Expected Delivery Date" className="lg:col-span-3">
+                  <ErpInput
+                    type="date"
+                    value={expectedDeliveryDate}
+                    onChange={(e) => setExpectedDeliveryDate(e.target.value)}
+                  />
+                </ErpField>
+
+                <ErpField label="Quotation / PR Ref No." className="lg:col-span-3">
+                  <ErpInput
+                    type="text"
+                    value={referenceNo}
+                    onChange={(e) => setReferenceNo(e.target.value)}
+                    placeholder="e.g. QTN-441 / Verbal"
+                  />
+                </ErpField>
+
+                <ErpField label="Payment Terms" className="lg:col-span-3">
+                  <ErpInput
+                    type="text"
+                    value={paymentTerms}
+                    onChange={(e) => setPaymentTerms(e.target.value)}
+                    placeholder="e.g. 30 Days from GRN"
+                  />
+                </ErpField>
+
+                <ErpField label="Freight / Dispatch Terms" className="lg:col-span-3">
+                  <ErpInput
+                    type="text"
+                    value={freightTerms}
+                    onChange={(e) => setFreightTerms(e.target.value)}
+                    placeholder="e.g. FOR Factory Gate"
+                  />
+                </ErpField>
+
+                <ErpField label="GST Supply Type" hint="Auto from GSTIN" className="lg:col-span-4">
+                  <ErpSelect
+                    value={gstType}
+                    onChange={(e) => setGstType(e.target.value as GstType)}
+                  >
+                    <option value="INTRA">Intra-State (CGST + SGST)</option>
+                    <option value="INTER">Inter-State (IGST)</option>
+                  </ErpSelect>
+                </ErpField>
+
+                <ErpField label="Ship-To / Factory Delivery Address" className="lg:col-span-8">
+                  <ErpInput
+                    type="text"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="Factory / Store receiving address printed under Ship To"
+                  />
+                </ErpField>
+              </div>
+            </ErpFormSection>
+
+            <ErpFormSection
+              step={2}
+              compact
+              title="Material Line Items, HSN & Unit Pricing"
+              subtitle="Per line choose: Last Purchase, JPS Decided, or Blank"
+              rightSlot={
+                <div className="flex items-center gap-2.5">
+                  {user.effectiveCanViewRates && createTotals.grandTotal > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold text-emerald-800">
+                      Est. Total: ₹{formatInr(createTotals.grandTotal)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLines([...lines, { ...EMPTY_LINE }])}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-semibold text-indigo-700 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Line Item
+                  </button>
+                </div>
+              }
+            >
+              <div className="space-y-2.5">
+                {lines.map((line, idx) => {
+                  const selectedItem = items.find((it) => it.id === line.itemId);
+                  const lineTaxable =
+                    line.pricingMode !== 'BLANK' && line.unitPrice && line.orderedQty
+                      ? (Number(line.unitPrice) || 0) * (Number(line.orderedQty) || 0)
+                      : 0;
+                  const lineGstAmt = (lineTaxable * (Number(line.gstRate) || 0)) / 100;
+                  return (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-slate-200/90 bg-white shadow-2xs"
+                    >
+                      <div className="px-3.5 py-2 rounded-t-xl bg-slate-50/95 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200/80 text-[11px] font-bold text-indigo-700 font-mono">
+                            LINE #{String(idx + 1).padStart(2, '0')}
+                          </span>
+                          {selectedItem && (
+                            <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10.5px] font-mono text-slate-600">
+                              {selectedItem.skuCode} • {selectedItem.category.name}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          {user.effectiveCanViewRates && lineTaxable > 0 && (
+                            <span className="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                              Taxable ₹{formatInr(lineTaxable)} + GST ({line.gstRate}%) ₹{formatInr(lineGstAmt)} = <strong>₹{formatInr(lineTaxable + lineGstAmt)}</strong>
+                            </span>
+                          )}
+                          {lines.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setLines(lines.filter((_, i) => i !== idx))}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+                          <ErpField label="Master Material" required className="lg:col-span-4">
+                            <ErpSearchSelect
+                              required
+                              options={itemOptions}
+                              value={line.itemId}
+                              placeholder="Search items by name or SKU..."
+                              className="!h-9 !text-xs"
+                              onChange={(val) => {
+                                const found = items.find((it) => it.id === val);
+                                const attrHsn = found?.attributes?.hsnCode ? String(found.attributes.hsnCode) : '';
+                                const defaultHsn =
+                                  attrHsn ||
+                                  (found?.category.code === 'INK'
+                                    ? '3215.1990'
+                                    : found?.category.code === 'PLASTIC_GRANULES'
+                                      ? '3901'
+                                      : '');
+                                updateCreateLine(idx, {
+                                  itemId: val,
+                                  uom: found?.baseUom || 'NOS',
+                                  hsnCode: line.hsnCode || defaultHsn,
+                                });
+                              }}
+                            />
+                          </ErpField>
+
+                          <ErpField label="PO Print Description" hint="Optional" className="lg:col-span-3">
+                            <ErpInput
+                              type="text"
+                              value={line.descriptionOverride}
+                              onChange={(e) => updateCreateLine(idx, { descriptionOverride: e.target.value })}
+                              placeholder="Same as master item"
+                              className="!h-9 !text-xs"
+                            />
+                          </ErpField>
+
+                          <ErpField label="HSN Code" className="lg:col-span-2">
+                            <ErpInput
+                              type="text"
+                              value={line.hsnCode}
+                              onChange={(e) => updateCreateLine(idx, { hsnCode: e.target.value })}
+                              placeholder="e.g. 3901"
+                              className="!h-9 !text-xs font-mono"
+                            />
+                          </ErpField>
+
+                          <ErpField label="Order Qty & UOM" required className="lg:col-span-3">
+                            <div className="flex items-center gap-1.5">
+                              <div className="flex-1 min-w-0">
+                                <ErpInput
+                                  type="number"
+                                  step="0.001"
+                                  required
+                                  value={line.orderedQty}
+                                  onChange={(e) => updateCreateLine(idx, { orderedQty: e.target.value })}
+                                  placeholder="0.00"
+                                  className="!h-9 !text-xs font-mono"
+                                />
+                              </div>
+                              <ErpSelect
+                                uiSize="sm"
+                                wrapperClassName="w-24 shrink-0"
+                                className="!h-9"
+                                value={line.uom}
+                                onChange={(e) => updateCreateLine(idx, { uom: e.target.value })}
+                              >
+                                {['NOS', 'KG', 'ROLL', 'DRUM', 'REEL', 'BAG', 'MTR', 'PCS'].map((u) => (
+                                  <option key={u} value={u}>{u}</option>
+                                ))}
+                              </ErpSelect>
+                            </div>
+                          </ErpField>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+                          <ErpField
+                            label="Unit Price"
+                            hint={line.pricingMode === 'BLANK' ? undefined : line.priceHint || undefined}
+                            className="lg:col-span-8"
+                          >
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                              <div className="sm:col-span-7 grid grid-cols-3 gap-1 bg-slate-100 border border-slate-200/80 p-0.5 rounded-xl">
+                                {(
+                                  [
+                                    { id: 'LAST_PURCHASE', label: 'Last Purchase' },
+                                    { id: 'JPS_DECIDED', label: 'JPS Decided' },
+                                    { id: 'BLANK', label: 'Blank' },
+                                  ] as const
+                                ).map((pm) => (
+                                  <button
+                                    key={pm.id}
+                                    type="button"
+                                    onClick={() => updateCreateLine(idx, { pricingMode: pm.id })}
+                                    className={`h-8 px-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                                      line.pricingMode === pm.id
+                                        ? 'bg-indigo-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-white'
+                                    }`}
+                                  >
+                                    {pm.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="sm:col-span-5">
+                                <ErpInput
+                                  type="number"
+                                  step="0.01"
+                                  unit={line.pricingMode === 'BLANK' ? undefined : 'Rs.'}
+                                  className="!h-9 !text-xs font-mono"
+                                  disabled={
+                                    line.pricingMode === 'BLANK' ||
+                                    line.pricingMode === 'LAST_PURCHASE' ||
+                                    !user.effectiveCanViewRates
+                                  }
+                                  value={
+                                    line.pricingMode === 'BLANK'
+                                      ? ''
+                                      : !user.effectiveCanViewRates
+                                        ? ''
+                                        : line.unitPrice
+                                  }
+                                  onChange={(e) => updateCreateLine(idx, { unitPrice: e.target.value })}
+                                  placeholder={
+                                    line.pricingMode === 'BLANK'
+                                      ? ''
+                                      : !user.effectiveCanViewRates
+                                        ? 'Admin / Auto'
+                                        : '0.00'
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </ErpField>
+
+                          <ErpField label="GST %" className="lg:col-span-2">
+                            <ErpSelect
+                              className="!h-9 !text-xs"
+                              value={line.gstRate}
+                              onChange={(e) => updateCreateLine(idx, { gstRate: e.target.value })}
+                            >
+                              <option value="0">0%</option>
+                              <option value="5">5%</option>
+                              <option value="12">12%</option>
+                              <option value="18">18%</option>
+                              <option value="28">28%</option>
+                            </ErpSelect>
+                          </ErpField>
+
+                          <ErpField label="Tolerance" className="lg:col-span-2">
+                            <ErpInput
+                              type="text"
+                              value={line.tolerance}
+                              onChange={(e) => updateCreateLine(idx, { tolerance: e.target.value })}
+                              placeholder="e.g. ±5%"
+                              className="!h-9 !text-xs"
+                            />
+                          </ErpField>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setLines([...lines, { ...EMPTY_LINE }])}
+                  className="w-full h-9 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/35 hover:bg-indigo-50/75 text-xs font-semibold text-indigo-700 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Another Line Item
+                </button>
+              </div>
+            </ErpFormSection>
+
+            <ErpFormSection
+              step={3}
+              compact
+              title="Commercial Footer, Terms & Order Summary"
+              subtitle="Contact helpline, forwarding charges, PO legal terms & live cost summary"
+              tinted
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div className="lg:col-span-8 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <ErpField label="Query Contact Name">
+                      <ErpInput
+                        type="text"
+                        value={queryContactName}
+                        onChange={(e) => setQueryContactName(e.target.value)}
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
+                    <ErpField label="Query Contact Mobile">
+                      <ErpInput
+                        type="text"
+                        value={queryContactPhone}
+                        onChange={(e) => setQueryContactPhone(e.target.value)}
+                        className="!h-9 !text-xs font-mono"
+                      />
+                    </ErpField>
+                    <ErpField label="Freight Charges">
+                      <ErpInput
+                        type="number"
+                        step="0.01"
+                        unit="Rs."
+                        className="!h-9 !text-xs font-mono"
+                        disabled={!user.effectiveCanViewRates}
+                        value={user.effectiveCanViewRates ? freightCharges : '0'}
+                        onChange={(e) => setFreightCharges(e.target.value)}
+                      />
+                    </ErpField>
+                    <ErpField label="Internal Remarks">
+                      <ErpInput
+                        type="text"
+                        value={remarks}
+                        onChange={(e) => setRemarks(e.target.value)}
+                        placeholder="Urgent / dispatch note..."
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
+                  </div>
+
+                  <ErpField label="PO Terms & Conditions">
+                    <ErpTextarea
+                      rows={3}
+                      value={termsAndConditions}
+                      onChange={(e) => setTermsAndConditions(e.target.value)}
+                      placeholder="Standard Terms & Conditions for Vendor..."
+                      className="!text-xs"
+                    />
+                  </ErpField>
+                </div>
+
+                <div className="lg:col-span-4 rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                    <span className="font-bold text-slate-900">PO Order Summary</span>
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                      {lines.length} {lines.length === 1 ? 'Line' : 'Lines'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Total Ordered Quantity</span>
+                    <span className="font-mono font-semibold text-slate-800">
+                      {lines.reduce((s, l) => s + (Number(l.orderedQty) || 0), 0)} units
+                    </span>
+                  </div>
+
+                  {user.effectiveCanViewRates && (
+                    <>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Taxable Subtotal</span>
+                        <span className="font-mono font-medium text-slate-800">₹{formatInr(createTotals.taxableSubtotal)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>GST ({gstType === 'INTRA' ? 'CGST + SGST' : 'IGST'})</span>
+                        <span className="font-mono font-medium text-slate-800">₹{formatInr(createTotals.totalGst)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Freight &amp; Forwarding</span>
+                        <span className="font-mono font-medium text-slate-800">₹{formatInr(createTotals.freight)}</span>
+                      </div>
+                      <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between">
+                        <span className="font-bold text-slate-900">Est. Grand Total</span>
+                        <span className="text-sm font-mono font-bold text-indigo-700">
+                          ₹{formatInr(createTotals.grandTotal)}
+                        </span>
+                      </div>
+                      {createTotals.hasOpenRate && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] text-amber-800">
+                          Includes Blank / Open-rate line item(s)
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </ErpFormSection>
+
+            <ErpFormFooter
+              onReset={resetCreateForm}
+              submitLabel="Submit PO for Approval"
+              submitting={submitting}
+              leftNote="Status starts as Pending Admin Approval"
+            />
+          </ErpFormShell>
+        </div>
+      )}
+
+      {/* MODAL 1: OWNER / ADMIN OK / AMEND */}
+      {amendPo && (
+        <ErpFormModal
+          title={`Review & Approve PO (${amendPo.poNumber})`}
+          badge={DEPARTMENT_LABELS[amendPo.concernedDepartment]}
+          subtitle={`Supplier: ${amendPo.supplier.name}`}
+          icon={<Edit3 className="w-4 h-4" />}
+          maxWidth="4xl"
+          onClose={() => setAmendPo(null)}
+          onSubmit={handleApproveOrAmend}
+          submitLabel="Confirm OK / Amend (Enable Send PO)"
+          submitColor="emerald"
+          footerNote="Approved PO moves to Send stage for Purchase dispatch"
         >
           <ErpFormSection
             step={1}
-            title="Department, Supplier & Commercial Schedule"
-            subtitle="Vendor contact, GSTIN, Address & PIN auto-fetch; GST Type (CGST+SGST vs IGST) detects automatically"
+            title="Delivery, GST & Payment Terms"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <ErpField label="Concerned Department" required>
-                <ErpSelect
-                  value={concernedDept}
-                  onChange={(e) => setConcernedDept(e.target.value as DepartmentCode)}
-                >
-                  {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>{v}</option>
-                  ))}
-                </ErpSelect>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <ErpField label="Delivery Due Date">
+                <ErpInput type="date" value={amendDeliveryDate} onChange={(e) => setAmendDeliveryDate(e.target.value)} className="!h-9 !text-xs" />
               </ErpField>
-
-              <ErpField
-                label="Supplier (Vendor)"
-                required
-                hint={selectedSupplier ? selectedSupplier.partyCode : undefined}
-              >
-                <ErpSearchSelect
-                  required
-                  options={supplierOptions}
-                  value={supplierId}
-                  placeholder="Search name, code, city, PIN or GST..."
-                  onChange={async (sid) => {
-                    setSupplierId(sid);
-                    const found = suppliers.find((s) => s.id === sid);
-                    const primary = found?.contacts?.find((c) => c.isPrimary) || found?.contacts?.[0];
-                    setSupplierContact(primary?.name || '');
-                    setSupplierPhone(primary?.phone || '');
-                    setSupplierEmail(found?.email || primary?.email || '');
-                    setSupplierGstin(found?.gstin || '');
-                    setSupplierAddress(formatPartyAddress(found));
-                    setGstType(
-                      detectGstType(
-                        companyProfile?.gstin,
-                        companyProfile?.state,
-                        found?.gstin,
-                        found?.state
-                      )
-                    );
-                    for (let i = 0; i < lines.length; i++) {
-                      await updateCreateLine(i, {}, sid);
-                    }
-                  }}
-                />
-              </ErpField>
-
-              <ErpField label="PO Number" hint="Auto-generated if blank">
-                <ErpInput
-                  type="text"
-                  value={poNumber}
-                  onChange={(e) => setPoNumber(e.target.value)}
-                  placeholder="e.g. JPS/PO/24-25/015"
-                  className="uppercase font-mono"
-                />
-              </ErpField>
-
-              <ErpField label="PO Date" required>
-                <ErpInput
-                  type="date"
-                  required
-                  value={poDate}
-                  onChange={(e) => setPoDate(e.target.value)}
-                />
-              </ErpField>
-            </div>
-
-            <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <ErpField label="Expected Delivery Date">
-                <ErpInput
-                  type="date"
-                  value={expectedDeliveryDate}
-                  onChange={(e) => setExpectedDeliveryDate(e.target.value)}
-                />
-              </ErpField>
-
-              <ErpField label="Quotation / PR Ref No.">
-                <ErpInput
-                  type="text"
-                  value={referenceNo}
-                  onChange={(e) => setReferenceNo(e.target.value)}
-                  placeholder="e.g. QTN-441 / Verbal"
-                />
-              </ErpField>
-
-              <ErpField label="Payment Terms">
-                <ErpInput
-                  type="text"
-                  value={paymentTerms}
-                  onChange={(e) => setPaymentTerms(e.target.value)}
-                  placeholder="e.g. 30 Days from GRN"
-                />
-              </ErpField>
-
-              <ErpField label="Freight / Dispatch Terms">
-                <ErpInput
-                  type="text"
-                  value={freightTerms}
-                  onChange={(e) => setFreightTerms(e.target.value)}
-                  placeholder="e.g. FOR Factory Gate"
-                />
-              </ErpField>
-
-              <ErpField label="GST Tax Supply Type" hint="Auto from GSTIN state">
-                <ErpSelect
-                  value={gstType}
-                  onChange={(e) => setGstType(e.target.value as GstType)}
-                >
-                  <option value="INTRA">Intra-State (CGST + SGST)</option>
+              <ErpField label="GST Mode">
+                <ErpSelect value={amendGstType} onChange={(e) => setAmendGstType(e.target.value as GstType)} className="!h-9 !text-xs">
+                  <option value="INTRA">Intra-State (CGST+SGST)</option>
                   <option value="INTER">Inter-State (IGST)</option>
                 </ErpSelect>
               </ErpField>
-
-              <ErpField label="Ship-To / Factory Delivery Address" className="sm:col-span-2 lg:col-span-3">
-                <ErpInput
-                  type="text"
-                  value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
-                  placeholder="Factory / Store receiving address printed under Ship To"
-                />
+              <ErpField label="Payment Terms">
+                <ErpInput type="text" value={amendPaymentTerms} onChange={(e) => setAmendPaymentTerms(e.target.value)} className="!h-9 !text-xs" />
+              </ErpField>
+              <ErpField label="Freight Charges (Rs.)">
+                <ErpInput type="number" step="0.01" value={amendFreightCharges} onChange={(e) => setAmendFreightCharges(e.target.value)} className="!h-9 !text-xs" />
               </ErpField>
             </div>
-
-            <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <ErpField label="Supplier Contact Person" hint={selectedSupplier ? 'Auto-fetched' : undefined}>
-                <ErpInput
-                  type="text"
-                  value={supplierContact}
-                  onChange={(e) => setSupplierContact(e.target.value)}
-                  placeholder="e.g. MR VIKRANT GOLA"
-                />
-              </ErpField>
-
-              <ErpField label="Supplier Contact Number" hint={selectedSupplier ? 'Auto-fetched' : undefined}>
-                <ErpInput
-                  type="text"
-                  value={supplierPhone}
-                  onChange={(e) => setSupplierPhone(e.target.value)}
-                  placeholder="e.g. +91-9811100001"
-                />
-              </ErpField>
-
-              <ErpField label="Supplier Email" hint={selectedSupplier ? 'Auto-fetched' : undefined}>
-                <ErpInput
-                  type="email"
-                  value={supplierEmail}
-                  onChange={(e) => setSupplierEmail(e.target.value)}
-                  placeholder="supplier@domain.com"
-                />
-              </ErpField>
-
-              <ErpField label="Supplier GSTIN" hint={selectedSupplier ? 'Auto-fetched' : undefined}>
-                <ErpInput
-                  type="text"
-                  value={supplierGstin}
-                  onChange={(e) => {
-                    setSupplierGstin(e.target.value);
-                    setGstType(
-                      detectGstType(
-                        companyProfile?.gstin,
-                        companyProfile?.state,
-                        e.target.value,
-                        selectedSupplier?.state
-                      )
-                    );
-                  }}
-                  placeholder="e.g. 24AABCS1429B1Z5"
-                  className="uppercase font-mono"
-                />
-              </ErpField>
-
-              <ErpField
-                label="Supplier Address, City, State & PIN"
-                hint={selectedSupplier ? 'Auto-fetched' : undefined}
-                className="sm:col-span-2 lg:col-span-2"
-              >
-                <ErpInput
-                  type="text"
-                  value={supplierAddress}
-                  onChange={(e) => setSupplierAddress(e.target.value)}
-                  placeholder="Street / Plot, Industrial Area, City, State - PIN"
-                />
-              </ErpField>
-            </div>
+            <ErpField label="Freight / Dispatch Terms">
+              <ErpInput type="text" value={amendFreightTerms} onChange={(e) => setAmendFreightTerms(e.target.value)} className="!h-9 !text-xs" />
+            </ErpField>
           </ErpFormSection>
 
           <ErpFormSection
             step={2}
-            title="Material Line Items, HSN & Unit Pricing"
-            subtitle="Per line choose: Last Purchase, JPS Decided, or Blank"
-            rightSlot={
-              <div className="flex items-center gap-2.5">
-                {user.effectiveCanViewRates && createTotals.grandTotal > 0 && (
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold text-emerald-800">
-                    Est. Grand Total: ₹{formatInr(createTotals.grandTotal)}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLines([...lines, { ...EMPTY_LINE }])}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-semibold text-indigo-700"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Add Line Item
-                </button>
-              </div>
-            }
-          >
-            <div className="space-y-3">
-              {lines.map((line, idx) => {
-                const lineTaxable =
-                  line.pricingMode !== 'BLANK' && line.unitPrice && line.orderedQty
-                    ? (Number(line.unitPrice) || 0) * (Number(line.orderedQty) || 0)
-                    : 0;
-                const lineGstAmt = (lineTaxable * (Number(line.gstRate) || 0)) / 100;
-                return (
-                  <div
-                    key={idx}
-                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3.5"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs font-bold text-slate-700 font-mono">
-                          LINE #{String(idx + 1).padStart(2, '0')}
-                        </span>
-                        {user.effectiveCanViewRates && lineTaxable > 0 && (
-                          <span className="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                            Taxable: ₹{formatInr(lineTaxable)} + GST ({line.gstRate}%): ₹{formatInr(lineGstAmt)} = ₹{formatInr(lineTaxable + lineGstAmt)}
-                          </span>
-                        )}
-                      </div>
-                      {lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setLines(lines.filter((_, i) => i !== idx))}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-700"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Remove
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
-                      <ErpField label="Master Material" required className="lg:col-span-4">
-                        <ErpSearchSelect
-                          required
-                          options={itemOptions}
-                          value={line.itemId}
-                          placeholder="Search items by name or SKU..."
-                          onChange={(val) => {
-                            const found = items.find((it) => it.id === val);
-                            const attrHsn = found?.attributes?.hsnCode ? String(found.attributes.hsnCode) : '';
-                            const defaultHsn =
-                              attrHsn ||
-                              (found?.category.code === 'INK'
-                                ? '3215.1990'
-                                : found?.category.code === 'PLASTIC_GRANULES'
-                                  ? '3901'
-                                  : '');
-                            updateCreateLine(idx, {
-                              itemId: val,
-                              uom: found?.baseUom || 'NOS',
-                              hsnCode: line.hsnCode || defaultHsn,
-                            });
-                          }}
-                        />
-                      </ErpField>
-
-                      <ErpField label="PO Print Description" hint="Optional" className="lg:col-span-2">
-                        <ErpInput
-                          type="text"
-                          value={line.descriptionOverride}
-                          onChange={(e) => updateCreateLine(idx, { descriptionOverride: e.target.value })}
-                          placeholder="Same as master"
-                        />
-                      </ErpField>
-
-                      <ErpField label="HSN Code" className="lg:col-span-2">
-                        <ErpInput
-                          type="text"
-                          value={line.hsnCode}
-                          onChange={(e) => updateCreateLine(idx, { hsnCode: e.target.value })}
-                          placeholder="e.g. 3901"
-                          className="font-mono"
-                        />
-                      </ErpField>
-
-                      <ErpField label="Order Qty" required className="lg:col-span-2">
-                        <ErpInput
-                          type="number"
-                          step="0.001"
-                          required
-                          value={line.orderedQty}
-                          onChange={(e) => updateCreateLine(idx, { orderedQty: e.target.value })}
-                          placeholder="0.00"
-                        />
-                      </ErpField>
-
-                      <ErpField label="UOM" required className="lg:col-span-2">
-                        <ErpSelect
-                          value={line.uom}
-                          onChange={(e) => updateCreateLine(idx, { uom: e.target.value })}
-                        >
-                          {['NOS', 'KG', 'ROLL', 'DRUM', 'REEL', 'BAG', 'MTR', 'PCS'].map((u) => (
-                            <option key={u} value={u}>{u}</option>
-                          ))}
-                        </ErpSelect>
-                      </ErpField>
-                    </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-1 items-end">
-                      <ErpField
-                        label="Unit Price"
-                        hint={line.pricingMode === 'BLANK' ? undefined : line.priceHint || undefined}
-                        className="lg:col-span-8"
-                      >
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                          <div className="sm:col-span-7 grid grid-cols-3 gap-1.5 bg-slate-200/60 p-1 rounded-xl">
-                            {(
-                              [
-                                { id: 'LAST_PURCHASE', label: 'Last Purchase' },
-                                { id: 'JPS_DECIDED', label: 'JPS Decided' },
-                                { id: 'BLANK', label: 'Blank' },
-                              ] as const
-                            ).map((pm) => (
-                              <button
-                                key={pm.id}
-                                type="button"
-                                onClick={() => updateCreateLine(idx, { pricingMode: pm.id })}
-                                className={`h-8 px-2 rounded-lg text-xs font-semibold transition-all ${
-                                  line.pricingMode === pm.id
-                                    ? 'bg-indigo-600 text-white shadow-xs'
-                                    : 'text-slate-600 hover:bg-white/70'
-                                }`}
-                              >
-                                {pm.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="sm:col-span-5">
-                            <ErpInput
-                              type="number"
-                              step="0.01"
-                              unit={line.pricingMode === 'BLANK' ? undefined : 'Rs.'}
-                              disabled={
-                                line.pricingMode === 'BLANK' ||
-                                line.pricingMode === 'LAST_PURCHASE' ||
-                                !user.effectiveCanViewRates
-                              }
-                              value={
-                                line.pricingMode === 'BLANK'
-                                  ? ''
-                                  : !user.effectiveCanViewRates
-                                    ? ''
-                                    : line.unitPrice
-                              }
-                              onChange={(e) => updateCreateLine(idx, { unitPrice: e.target.value })}
-                              placeholder={
-                                line.pricingMode === 'BLANK'
-                                  ? ''
-                                  : !user.effectiveCanViewRates
-                                    ? 'Admin / Auto'
-                                    : '0.00'
-                              }
-                            />
-                          </div>
-                        </div>
-                      </ErpField>
-
-                      <ErpField label="GST %" className="lg:col-span-2">
-                        <ErpSelect
-                          value={line.gstRate}
-                          onChange={(e) => updateCreateLine(idx, { gstRate: e.target.value })}
-                        >
-                          <option value="0">0%</option>
-                          <option value="5">5%</option>
-                          <option value="12">12%</option>
-                          <option value="18">18%</option>
-                          <option value="28">28%</option>
-                        </ErpSelect>
-                      </ErpField>
-
-                      <ErpField label="Tolerance" className="lg:col-span-2">
-                        <ErpInput
-                          type="text"
-                          value={line.tolerance}
-                          onChange={(e) => updateCreateLine(idx, { tolerance: e.target.value })}
-                          placeholder="e.g. ±5%"
-                        />
-                      </ErpField>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </ErpFormSection>
-
-          <ErpFormSection
-            step={3}
-            title="Freight, Query Contact & Terms & Conditions"
-            subtitle="Commercial footer, contact helpline, and legal terms printed on the official PO PDF"
             tinted
+            title="Verify Line Rates, Quantities & Approval Note"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <ErpField label="Query Contact Name">
-                <ErpInput
-                  type="text"
-                  value={queryContactName}
-                  onChange={(e) => setQueryContactName(e.target.value)}
-                />
-              </ErpField>
-              <ErpField label="Query Contact Mobile">
-                <ErpInput
-                  type="text"
-                  value={queryContactPhone}
-                  onChange={(e) => setQueryContactPhone(e.target.value)}
-                />
-              </ErpField>
-              <ErpField label="Freight / Forwarding Charges">
-                <ErpInput
-                  type="number"
-                  step="0.01"
-                  unit="Rs."
-                  disabled={!user.effectiveCanViewRates}
-                  value={user.effectiveCanViewRates ? freightCharges : '0'}
-                  onChange={(e) => setFreightCharges(e.target.value)}
-                />
-              </ErpField>
-              <ErpField label="Delivery / Internal Remarks">
-                <ErpInput
-                  type="text"
-                  value={remarks}
-                  onChange={(e) => setRemarks(e.target.value)}
-                  placeholder="Urgent / dispatch note..."
-                />
-              </ErpField>
-              <ErpField label="PO Terms & Conditions" className="sm:col-span-2 lg:col-span-4">
-                <textarea
-                  rows={3}
-                  value={termsAndConditions}
-                  onChange={(e) => setTermsAndConditions(e.target.value)}
-                  className={`${ERP_CONTROL_CLS} !h-auto py-2.5 leading-relaxed`}
-                  placeholder="Standard Terms & Conditions for Vendor..."
-                />
-              </ErpField>
-            </div>
-          </ErpFormSection>
-
-          <ErpFormFooter
-            onReset={resetCreateForm}
-            submitLabel="Submit PO for Approval"
-            submitting={submitting}
-            leftNote="Status starts as Pending Admin Approval"
-          />
-        </ErpFormShell>
-      )}
-
-      {/* MODAL 1: TIER 1 OK / AMEND */}
-      {amendPo && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b pb-3">
-              <div>
-                <h3 className="text-base font-bold">Review &amp; Approve PO ({amendPo.poNumber})</h3>
-                <p className="text-xs text-slate-500">Supplier: {amendPo.supplier.name} • Dept: {DEPARTMENT_LABELS[amendPo.concernedDepartment]}</p>
-              </div>
-              <button onClick={() => setAmendPo(null)}><X className="w-5 h-5 text-slate-400" /></button>
-            </div>
-
-            <form onSubmit={handleApproveOrAmend} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-                <ErpField label="Delivery Due Date">
-                  <ErpInput type="date" value={amendDeliveryDate} onChange={(e) => setAmendDeliveryDate(e.target.value)} className="!h-9 !text-xs" />
-                </ErpField>
-                <ErpField label="GST Mode">
-                  <ErpSelect value={amendGstType} onChange={(e) => setAmendGstType(e.target.value as GstType)} className="!h-9 !text-xs">
-                    <option value="INTRA">Intra-State (CGST+SGST)</option>
-                    <option value="INTER">Inter-State (IGST)</option>
-                  </ErpSelect>
-                </ErpField>
-                <ErpField label="Payment Terms">
-                  <ErpInput type="text" value={amendPaymentTerms} onChange={(e) => setAmendPaymentTerms(e.target.value)} className="!h-9 !text-xs" />
-                </ErpField>
-                <ErpField label="Freight Charges (Rs.)">
-                  <ErpInput type="number" step="0.01" value={amendFreightCharges} onChange={(e) => setAmendFreightCharges(e.target.value)} className="!h-9 !text-xs" />
-                </ErpField>
-              </div>
-              <ErpField label="Freight / Dispatch Terms">
-                <ErpInput type="text" value={amendFreightTerms} onChange={(e) => setAmendFreightTerms(e.target.value)} className="!h-9 !text-xs" />
-              </ErpField>
-
-              <div className="space-y-2.5">
-                {amendLines.map((al, idx) => (
-                  <div key={idx} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-xs">
-                    <div className="sm:col-span-3 font-semibold text-slate-800">
-                      {al.descriptionOverride || items.find((i) => i.id === al.itemId)?.displayName || 'Item'}
-                    </div>
-                    <div className="sm:col-span-1">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">HSN</span>
-                      <ErpInput
-                        type="text"
-                        value={al.hsnCode}
-                        onChange={(e) => {
-                          const next = [...amendLines];
-                          next[idx].hsnCode = e.target.value;
-                          setAmendLines(next);
-                        }}
-                        className="!h-9 !text-xs font-mono"
-                      />
-                    </div>
-                    <div className="sm:col-span-4">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Unit Price</span>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <ErpSelect
-                          value={al.pricingMode}
-                          onChange={(e) => {
-                            const next = [...amendLines];
-                            next[idx].pricingMode = e.target.value as PricingMode;
-                            if (next[idx].pricingMode === 'BLANK') next[idx].unitPrice = '';
-                            setAmendLines(next);
-                          }}
-                          className="!h-9 !text-xs"
-                        >
-                          <option value="LAST_PURCHASE">Last Purchase</option>
-                          <option value="JPS_DECIDED">JPS Decided</option>
-                          <option value="BLANK">Blank</option>
-                        </ErpSelect>
-                        <ErpInput
-                          type="number"
-                          step="0.01"
-                          disabled={al.pricingMode === 'BLANK'}
-                          value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
-                          onChange={(e) => {
-                            const next = [...amendLines];
-                            next[idx].unitPrice = e.target.value;
-                            setAmendLines(next);
-                          }}
-                          placeholder={al.pricingMode === 'BLANK' ? '' : 'Rate'}
-                          className="!h-9 !text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div className="sm:col-span-1">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">GST%</span>
+            <div className="space-y-2.5">
+              {amendLines.map((al, idx) => (
+                <div key={idx} className="p-3.5 rounded-xl bg-white border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-xs">
+                  <div className="sm:col-span-3 font-semibold text-slate-800">
+                    {al.descriptionOverride || items.find((i) => i.id === al.itemId)?.displayName || 'Item'}
+                  </div>
+                  <div className="sm:col-span-1">
+                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">HSN</span>
+                    <ErpInput
+                      type="text"
+                      value={al.hsnCode}
+                      onChange={(e) => {
+                        const next = [...amendLines];
+                        next[idx].hsnCode = e.target.value;
+                        setAmendLines(next);
+                      }}
+                      className="!h-9 !text-xs font-mono"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Unit Price</span>
+                    <div className="grid grid-cols-2 gap-1.5">
                       <ErpSelect
-                        value={al.gstRate}
+                        value={al.pricingMode}
                         onChange={(e) => {
                           const next = [...amendLines];
-                          next[idx].gstRate = e.target.value;
+                          next[idx].pricingMode = e.target.value as PricingMode;
+                          if (next[idx].pricingMode === 'BLANK') next[idx].unitPrice = '';
                           setAmendLines(next);
                         }}
                         className="!h-9 !text-xs"
                       >
-                        {['0', '5', '12', '18', '28'].map((g) => (
-                          <option key={g} value={g}>{g}%</option>
-                        ))}
+                        <option value="LAST_PURCHASE">Last Purchase</option>
+                        <option value="JPS_DECIDED">JPS Decided</option>
+                        <option value="BLANK">Blank</option>
                       </ErpSelect>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Qty ({al.uom})</span>
                       <ErpInput
                         type="number"
-                        step="0.001"
-                        required
-                        value={al.orderedQty}
+                        step="0.01"
+                        disabled={al.pricingMode === 'BLANK'}
+                        value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
                         onChange={(e) => {
                           const next = [...amendLines];
-                          next[idx].orderedQty = e.target.value;
+                          next[idx].unitPrice = e.target.value;
                           setAmendLines(next);
                         }}
-                        className="!h-9 !text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-1">
-                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Tol.</span>
-                      <ErpInput
-                        type="text"
-                        value={al.tolerance}
-                        onChange={(e) => {
-                          const next = [...amendLines];
-                          next[idx].tolerance = e.target.value;
-                          setAmendLines(next);
-                        }}
+                        placeholder={al.pricingMode === 'BLANK' ? '' : 'Rate'}
                         className="!h-9 !text-xs"
                       />
                     </div>
                   </div>
-                ))}
-              </div>
+                  <div className="sm:col-span-1">
+                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">GST%</span>
+                    <ErpSelect
+                      value={al.gstRate}
+                      onChange={(e) => {
+                        const next = [...amendLines];
+                        next[idx].gstRate = e.target.value;
+                        setAmendLines(next);
+                      }}
+                      className="!h-9 !text-xs"
+                    >
+                      {['0', '5', '12', '18', '28'].map((g) => (
+                        <option key={g} value={g}>{g}%</option>
+                      ))}
+                    </ErpSelect>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Qty ({al.uom})</span>
+                    <ErpInput
+                      type="number"
+                      step="0.001"
+                      required
+                      value={al.orderedQty}
+                      onChange={(e) => {
+                        const next = [...amendLines];
+                        next[idx].orderedQty = e.target.value;
+                        setAmendLines(next);
+                      }}
+                      className="!h-9 !text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-1">
+                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Tol.</span>
+                    <ErpInput
+                      type="text"
+                      value={al.tolerance}
+                      onChange={(e) => {
+                        const next = [...amendLines];
+                        next[idx].tolerance = e.target.value;
+                        setAmendLines(next);
+                      }}
+                      className="!h-9 !text-xs"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
 
-              <ErpField label="Amendment / Approval Note">
-                <ErpInput
-                  type="text"
-                  value={amendNote}
-                  onChange={(e) => setAmendNote(e.target.value)}
-                  placeholder="e.g. Approved — ready to dispatch PO to vendor"
-                />
-              </ErpField>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setAmendPo(null)} className="h-9 px-4 rounded-lg border text-xs font-semibold">Cancel</button>
-                <button type="submit" className="h-9 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">
-                  Confirm OK / Amend (Enable Send PO)
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <ErpField label="Amendment / Approval Note">
+              <ErpInput
+                type="text"
+                value={amendNote}
+                onChange={(e) => setAmendNote(e.target.value)}
+                placeholder="e.g. Approved — ready to dispatch PO to vendor"
+              />
+            </ErpField>
+          </ErpFormSection>
+        </ErpFormModal>
       )}
 
       {/* MODAL 2: STORE GRN RECEIVE */}
       {receivePo && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b pb-3">
-              <div>
-                <h3 className="text-base font-bold">Receive Material (GRN) — {receivePo.poNumber}</h3>
-                <p className="text-xs text-slate-500">Updates PO Internal Use table &amp; creates Module 2 Store StockUnit</p>
-              </div>
-              <button onClick={() => setReceivePo(null)}><X className="w-5 h-5 text-slate-400" /></button>
+        <ErpFormModal
+          title={`Receive Material (GRN) — ${receivePo.poNumber}`}
+          subtitle="Updates PO Internal Receipt table & adds live Store StockUnit"
+          icon={<PackageCheck className="w-4 h-4" />}
+          maxWidth="lg"
+          onClose={() => setReceivePo(null)}
+          onSubmit={handleReceiveGrn}
+          submitLabel="Save GRN & Update Stock"
+          submitColor="emerald"
+          footerNote="Auto-logs Inward entry into Stock Ledger"
+        >
+          <ErpFormSection step={1} title="Select PO Line & Receipt Details">
+            <ErpField label="PO Line Item" required>
+              <ErpSelect required value={grnPoItemId} onChange={(e) => setGrnPoItemId(e.target.value)}>
+                {receivePo.items.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    #{it.sNo} {it.descriptionOverride || it.item.displayName} (Pending: {it.pendingQty} {it.uom})
+                  </option>
+                ))}
+              </ErpSelect>
+            </ErpField>
+            <ErpField label="Invoice / Challan Detail" required>
+              <ErpInput type="text" required value={grnInvoice} onChange={(e) => setGrnInvoice(e.target.value)} placeholder="e.g. INV-8841 / 09-Dec-26" />
+            </ErpField>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <ErpField label="Qty Recd" required>
+                <ErpInput type="number" step="0.001" required value={grnQty} onChange={(e) => setGrnQty(e.target.value)} />
+              </ErpField>
+              <ErpField label="Gross Kg" required>
+                <ErpInput type="number" step="0.001" required value={grnGross} onChange={(e) => setGrnGross(e.target.value)} unit="Kg" />
+              </ErpField>
+              <ErpField label="Core Kg">
+                <ErpInput type="number" step="0.001" value={grnCore} onChange={(e) => setGrnCore(e.target.value)} unit="Kg" />
+              </ErpField>
             </div>
-            <form onSubmit={handleReceiveGrn} className="space-y-3">
-              <ErpField label="PO Line Item" required>
-                <ErpSelect required value={grnPoItemId} onChange={(e) => setGrnPoItemId(e.target.value)}>
-                  {receivePo.items.map((it) => (
-                    <option key={it.id} value={it.id}>
-                      #{it.sNo} {it.descriptionOverride || it.item.displayName} (Pending: {it.pendingQty} {it.uom})
-                    </option>
-                  ))}
-                </ErpSelect>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <ErpField label="Roll / Lot No">
+                <ErpInput type="text" value={grnRollNo} onChange={(e) => setGrnRollNo(e.target.value)} placeholder="Auto if blank" />
               </ErpField>
-              <ErpField label="Invoice / Challan Detail" required>
-                <ErpInput type="text" required value={grnInvoice} onChange={(e) => setGrnInvoice(e.target.value)} placeholder="e.g. INV-8841 / 09-Dec-26" />
+              <ErpField label="Remark">
+                <ErpInput type="text" value={grnRemark} onChange={(e) => setGrnRemark(e.target.value)} />
               </ErpField>
-              <div className="grid grid-cols-3 gap-2.5">
-                <ErpField label="Qty Recd" required>
-                  <ErpInput type="number" step="0.001" required value={grnQty} onChange={(e) => setGrnQty(e.target.value)} />
-                </ErpField>
-                <ErpField label="Gross Kg" required>
-                  <ErpInput type="number" step="0.001" required value={grnGross} onChange={(e) => setGrnGross(e.target.value)} unit="Kg" />
-                </ErpField>
-                <ErpField label="Core Kg">
-                  <ErpInput type="number" step="0.001" value={grnCore} onChange={(e) => setGrnCore(e.target.value)} unit="Kg" />
-                </ErpField>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <ErpField label="Roll / Lot No">
-                  <ErpInput type="text" value={grnRollNo} onChange={(e) => setGrnRollNo(e.target.value)} placeholder="Auto if blank" />
-                </ErpField>
-                <ErpField label="Remark">
-                  <ErpInput type="text" value={grnRemark} onChange={(e) => setGrnRemark(e.target.value)} />
-                </ErpField>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setReceivePo(null)} className="h-9 px-4 rounded-lg border text-xs font-semibold">Cancel</button>
-                <button type="submit" className="h-9 px-5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Save GRN &amp; Update Stock</button>
-              </div>
-            </form>
-          </div>
-        </div>
+            </div>
+          </ErpFormSection>
+        </ErpFormModal>
       )}
 
       {/* MODAL 3: COMPLETE GST PURCHASE ORDER PDF + REVEX INTERNAL RECEIPT TABLE */}

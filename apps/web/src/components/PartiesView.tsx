@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { formatRoleTier, hasPermission } from '@jps/shared';
-import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, X } from 'lucide-react';
+import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
-import { ErpField, ErpInput } from './erp/ErpFormKit';
+import { ErpField, ErpFormModal, ErpFormSection, ErpInput } from './erp/ErpFormKit';
 import { ErpPagination, usePagination } from './erp/ErpTableKit';
 
 interface Party {
@@ -338,36 +338,43 @@ export function PartiesView({ user }: { user: SessionUser }) {
                   ))}
                 </div>
                 {canEdit && (
-                  <form onSubmit={handleAddLiner} className="pt-2 border-t border-slate-100 space-y-2">
-                    <div className="text-[11px] font-semibold text-slate-500">Add Liner Spec</div>
-                    <input
+                  <form onSubmit={handleAddLiner} className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Add Liner Spec
+                    </div>
+                    <ErpInput
                       type="text"
                       required
                       value={linerSize}
                       onChange={(e) => setLinerSize(e.target.value)}
                       placeholder='Size e.g. 24" X (39" + 2.5")'
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                      className="!h-9 !text-xs"
                     />
                     <div className="grid grid-cols-2 gap-2">
-                      <input
+                      <ErpInput
                         type="number"
                         step="0.1"
                         required
                         value={linerWeight}
                         onChange={(e) => setLinerWeight(e.target.value)}
-                        placeholder="Weight (Gms)"
-                        className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                        placeholder="Weight"
+                        unit="Gms"
+                        className="!h-9 !text-xs"
                       />
-                      <input
+                      <ErpInput
                         type="number"
                         step="0.1"
                         value={linerBuffer}
                         onChange={(e) => setLinerBuffer(e.target.value)}
-                        placeholder="Buffer Kg"
-                        className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                        placeholder="Buffer"
+                        unit="Kg"
+                        className="!h-9 !text-xs"
                       />
                     </div>
-                    <button type="submit" className="w-full py-1.5 rounded bg-slate-900 text-white text-xs font-semibold">
+                    <button
+                      type="submit"
+                      className="w-full h-9 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer"
+                    >
                       Save Liner Spec
                     </button>
                   </form>
@@ -401,80 +408,90 @@ export function PartiesView({ user }: { user: SessionUser }) {
 
       {/* Create Party Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-xl my-8">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Onboard Vendor / Customer / Jobworker</h3>
-                <p className="text-xs text-slate-500">Full GST, Email, PIN &amp; Contact info differentiates same-name parties &amp; auto-fetches on POs</p>
-              </div>
-              <button onClick={() => setShowCreate(false)}><X className="w-5 h-5 text-slate-400" /></button>
+        <ErpFormModal
+          title="Onboard Vendor / Customer / Jobworker"
+          subtitle="Full GST, Email, PIN & Contact info differentiates same-name parties & auto-fetches on POs"
+          icon={<Building2 className="w-4 h-4" />}
+          maxWidth="2xl"
+          onClose={() => setShowCreate(false)}
+          onSubmit={handleCreateParty}
+          submitLabel="Onboard Party"
+          footerNote="Details auto-populate across Purchase Orders, GRN & Dispatch Challans"
+        >
+          <ErpFormSection
+            step={1}
+            title="Business Identity & Party Roles"
+            subtitle="Select one or more roles and assign a unique party code"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <ErpField label="Party Name" required className="sm:col-span-2">
+                <ErpInput type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. RELIANCE POLYMERS" />
+              </ErpField>
+              <ErpField label="Party Code" hint="Auto if blank">
+                <ErpInput type="text" value={partyCode} onChange={(e) => setPartyCode(e.target.value)} placeholder="RELIANCE-AHD" className="uppercase font-mono" />
+              </ErpField>
             </div>
-            <form onSubmit={handleCreateParty} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <ErpField label="Party Name" required className="sm:col-span-2">
-                  <ErpInput type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. RELIANCE POLYMERS" />
-                </ErpField>
-                <ErpField label="Party Code" hint="Auto if blank">
-                  <ErpInput type="text" value={partyCode} onChange={(e) => setPartyCode(e.target.value)} placeholder="RELIANCE-AHD" className="uppercase font-mono" />
-                </ErpField>
+            <ErpField label="Party Roles" required>
+              <div className="flex flex-wrap gap-2">
+                {['VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => toggleRole(r)}
+                    className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                      roles.includes(r)
+                        ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
               </div>
-              <ErpField label="Party Roles" required>
-                <div className="flex flex-wrap gap-2">
-                  {['VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => toggleRole(r)}
-                      className={`h-9 px-3 rounded-lg border text-xs font-semibold ${
-                        roles.includes(r) ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
+            </ErpField>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <ErpField label="GSTIN">
+                <ErpInput type="text" value={gstin} onChange={(e) => setGstin(e.target.value)} placeholder="24AABCU9603R1ZM" className="uppercase font-mono" />
               </ErpField>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <ErpField label="GSTIN">
-                  <ErpInput type="text" value={gstin} onChange={(e) => setGstin(e.target.value)} placeholder="24AABCU9603R1ZM" className="uppercase font-mono" />
-                </ErpField>
-                <ErpField label="Company Email">
-                  <ErpInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="sales@vendor.com" />
-                </ErpField>
-                <ErpField label="PIN Code">
-                  <ErpInput type="text" value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="301707" className="font-mono" />
-                </ErpField>
-              </div>
-              <ErpField label="Full Street / Industrial Address">
-                <ErpInput type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Plot / Khasra No., RIICO / GIDC Area" />
+              <ErpField label="Company Email">
+                <ErpInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="sales@vendor.com" />
               </ErpField>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <ErpField label="City">
-                  <ErpInput type="text" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Bhiwadi / Ahmedabad" />
-                </ErpField>
-                <ErpField label="State">
-                  <ErpInput type="text" value={stateName} onChange={(e) => setStateName(e.target.value)} placeholder="Rajasthan / Gujarat" />
-                </ErpField>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <ErpField label="Contact Person">
-                  <ErpInput type="text" value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Primary Contact" />
-                </ErpField>
-                <ErpField label="Contact Phone">
-                  <ErpInput type="text" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="+91-98XXXXXXXX" />
-                </ErpField>
-                <ErpField label="Contact Email">
-                  <ErpInput type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Optional" />
-                </ErpField>
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onClick={() => setShowCreate(false)} className="h-9 px-4 rounded-lg border text-xs font-semibold">Cancel</button>
-                <button type="submit" className="h-9 px-5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Onboard Party</button>
-              </div>
-            </form>
-          </div>
-        </div>
+              <ErpField label="PIN Code">
+                <ErpInput type="text" value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="301707" className="font-mono" />
+              </ErpField>
+            </div>
+          </ErpFormSection>
+
+          <ErpFormSection
+            step={2}
+            tinted
+            title="Factory / Office Address & Primary Contact"
+            subtitle="Used directly on GST Purchase Orders & Delivery Challans"
+          >
+            <ErpField label="Full Street / Industrial Address">
+              <ErpInput type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Plot / Khasra No., RIICO / GIDC Area" />
+            </ErpField>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <ErpField label="City">
+                <ErpInput type="text" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Bhiwadi / Ahmedabad" />
+              </ErpField>
+              <ErpField label="State">
+                <ErpInput type="text" value={stateName} onChange={(e) => setStateName(e.target.value)} placeholder="Rajasthan / Gujarat" />
+              </ErpField>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <ErpField label="Contact Person">
+                <ErpInput type="text" value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Primary Contact" />
+              </ErpField>
+              <ErpField label="Contact Phone">
+                <ErpInput type="text" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="+91-98XXXXXXXX" />
+              </ErpField>
+              <ErpField label="Contact Email">
+                <ErpInput type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Optional" />
+              </ErpField>
+            </div>
+          </ErpFormSection>
+        </ErpFormModal>
       )}
     </div>
   );

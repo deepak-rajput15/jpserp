@@ -17,10 +17,12 @@ import { apiFetch, type SessionUser } from '../lib/api';
 import {
   ErpBanner,
   ErpField,
+  ErpFormModal,
   ErpFormSection,
   ErpInput,
   ErpSearchSelect,
   ErpSelect,
+  erpControlClass,
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 
@@ -401,10 +403,10 @@ export function MasterCatalogView({
   }
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-4">
+    <div className="h-full min-h-0 flex flex-col gap-2.5">
       {/* Fixed Group Tabs + Category Pills + Search */}
-      <div className="shrink-0 bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="shrink-0 bg-white rounded-xl border border-slate-200 p-2.5 space-y-2 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Clean 4 Group Tabs */}
           <div className="flex flex-wrap gap-1.5">
             {(
@@ -431,19 +433,19 @@ export function MasterCatalogView({
 
           <div className="flex items-center gap-2 flex-1 justify-end min-w-[240px]">
             <div className="relative flex-1 max-w-xs">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && loadItems()}
                 placeholder="Search SKU, spec or alias..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm rounded-lg border border-slate-300"
+                className={`${erpControlClass('sm')} !h-9 w-full pl-9 pr-3`}
               />
             </div>
             <button
               onClick={loadItems}
-              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
+              className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
             >
               Search
             </button>
@@ -494,52 +496,31 @@ export function MasterCatalogView({
 
       {/* Unified ERP Form Modal (Create & Edit) */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
-            {/* Fixed Modal Header */}
-            <div className="px-6 py-4 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h3 className="text-base font-bold text-slate-900 tracking-tight">
-                    {editingItem ? `Edit ${modalCategoryDef.name}` : `Onboard New ${modalCategoryDef.name}`}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-700">
-                    KEY #{modalCategoryDef.keyNumber} · {modalCategoryDef.group}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5 truncate">
-                  {modalCategoryDef.code === 'INK'
-                    ? 'Company, Vendor, Ink Series, HSN, Aliases, Packing Size & O/P Unit'
-                    : `Standardized master specifications & opening balance (${modalCategoryDef.baseUom})`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreate(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreate} className="flex-1 min-h-0 flex flex-col">
-              {/* Scrollable Form Sections */}
-              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
-                {modalError && (
-                  <div className="p-4 sm:px-6">
-                    <ErpBanner banner={{ type: 'err', text: modalError }} />
-                  </div>
-                )}
-
-                <ErpFormSection
-                  step={1}
-                  title="Product Identity, Alias Codes & SKU"
-                  subtitle={
-                    modalCategoryDef.code === 'INK'
-                      ? 'Paste or type invoice description to auto-extract Series, Type, Colour & Code'
-                      : 'Enter primary specification and any alternate coded aliases'
-                  }
-                >
+        <ErpFormModal
+          title={editingItem ? `Edit ${modalCategoryDef.name}` : `Onboard New ${modalCategoryDef.name}`}
+          badge={`KEY #${modalCategoryDef.keyNumber} · ${modalCategoryDef.group}`}
+          subtitle={
+            modalCategoryDef.code === 'INK'
+              ? 'Company, Vendor, Ink Series, HSN, Aliases, Packing Size & O/P Unit'
+              : `Standardized master specifications & opening balance (${modalCategoryDef.baseUom})`
+          }
+          maxWidth="4xl"
+          error={modalError || null}
+          onClose={() => setShowCreate(false)}
+          onSubmit={handleCreate}
+          submitLabel={editingItem ? 'Update Master Product' : 'Save Master Product'}
+          submitting={submitting}
+          footerNote="All specifications & coded aliases become instantly searchable in Store GRN, Production & PO"
+        >
+          <ErpFormSection
+            step={1}
+            title="Product Identity, Alias Codes & SKU"
+            subtitle={
+              modalCategoryDef.code === 'INK'
+                ? 'Paste or type invoice description to auto-extract Series, Type, Colour & Code'
+                : 'Enter primary specification and any alternate coded aliases'
+            }
+          >
                   {selectedCat === 'ALL' && !editingItem && (
                     <ErpField label="Target Category" required>
                       <ErpSelect
@@ -885,33 +866,7 @@ export function MasterCatalogView({
                     </div>
                   </ErpFormSection>
                 )}
-              </div>
-
-              {/* Fixed Modal Footer */}
-              <div className="shrink-0 px-6 py-3.5 bg-slate-50/90 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs text-slate-500">
-                  All specifications &amp; coded aliases become instantly searchable in Store GRN, Production &amp; PO
-                </span>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowCreate(false)}
-                    className="h-10 px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="h-10 px-5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold shadow-sm disabled:opacity-50"
-                  >
-                    {submitting ? 'Saving...' : editingItem ? 'Update Master Product' : 'Save Master Product'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
+        </ErpFormModal>
       )}
 
       {/* Items Table (Fixed Header + Sticky Column Heading + Scrollable Rows + Pagination) */}

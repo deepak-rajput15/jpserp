@@ -26,6 +26,7 @@ import {
   ErpInput,
   ErpSearchSelect,
   ErpSelect,
+  erpControlClass,
 } from './erp/ErpFormKit';
 import {
   ERP_STICKY_THEAD_CLS,
@@ -725,28 +726,28 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
   const consignorAddr = formatBuyerAddress(companyProfile);
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-4">
+    <div className="h-full min-h-0 flex flex-col gap-2.5">
       <ErpBanner banner={banner} />
 
-      {/* Top 5 Navigation Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 shrink-0">
+      {/* Top 5 Navigation Cards (Compact) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 shrink-0">
         <button
           type="button"
           onClick={() => setTab('fg_stock')}
-          className={`p-3.5 rounded-2xl border text-left transition-all ${
+          className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer ${
             tab === 'fg_stock'
               ? 'border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-500/20'
               : 'border-slate-200 bg-white hover:bg-slate-50'
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>FG Bags & Bales</span>
-            <PackageCheck className="w-4 h-4 text-indigo-600" />
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>FG Bags &amp; Bales</span>
+            <PackageCheck className="w-3.5 h-3.5 text-indigo-600" />
           </div>
-          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+          <div className="mt-0.5 text-base font-bold text-slate-900 tabular-nums leading-tight">
             {(summary?.availableBagPcs ?? 0).toLocaleString('en-IN')} PCS
           </div>
-          <div className="text-[11px] text-slate-500">
+          <div className="text-[10px] text-slate-500 truncate">
             {summary?.availableLots ?? 0} Active Lots · {fmtNum(summary?.availableNetKg, 1)} kg
           </div>
         </button>
@@ -758,40 +759,40 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
               setBanner(null);
               setTab('convert_form');
             }}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
+            className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer ${
               tab === 'convert_form'
                 ? 'border-amber-500 bg-amber-50/70 ring-2 ring-amber-500/20'
                 : 'border-slate-200 bg-white hover:bg-slate-50'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
               <span>+ Cut / Stitch Bags</span>
-              <Layers className="w-4 h-4 text-amber-600" />
+              <Layers className="w-3.5 h-3.5 text-amber-600" />
             </div>
-            <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+            <div className="mt-0.5 text-base font-bold text-slate-900 tabular-nums leading-tight">
               {summary?.conversionRuns ?? 0} Runs
             </div>
-            <div className="text-[11px] text-slate-500">Cutting, Liner Stitch & Bale Pack</div>
+            <div className="text-[10px] text-slate-500 truncate">Cutting, Liner &amp; Bale Pack</div>
           </button>
         )}
 
         <button
           type="button"
           onClick={() => setTab('challans')}
-          className={`p-3.5 rounded-2xl border text-left transition-all ${
+          className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer ${
             tab === 'challans'
               ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20'
               : 'border-slate-200 bg-white hover:bg-slate-50'
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span>Dispatch Register</span>
-            <Truck className="w-4 h-4 text-emerald-600" />
+            <Truck className="w-3.5 h-3.5 text-emerald-600" />
           </div>
-          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+          <div className="mt-0.5 text-base font-bold text-slate-900 tabular-nums leading-tight">
             {summary?.dispatchCount ?? 0} Challans
           </div>
-          <div className="text-[11px] text-slate-500">
+          <div className="text-[10px] text-slate-500 truncate">
             {(summary?.dispatchedPcs ?? 0).toLocaleString('en-IN')} PCS · {summary?.dispatchedBales ?? 0} Bales
           </div>
         </button>
@@ -803,38 +804,38 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
               setBanner(null);
               setTab('dispatch_form');
             }}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
+            className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer ${
               tab === 'dispatch_form'
                 ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-500/20'
                 : 'border-slate-200 bg-white hover:bg-slate-50'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
               <span>+ Dispatch Entry</span>
-              <ClipboardCheck className="w-4 h-4 text-sky-600" />
+              <ClipboardCheck className="w-3.5 h-3.5 text-sky-600" />
             </div>
-            <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+            <div className="mt-0.5 text-base font-bold text-slate-900 tabular-nums leading-tight">
               {fmtNum(summary?.dispatchedNetKg, 1)} kg
             </div>
-            <div className="text-[11px] text-slate-500">Create Challan & Deduct FG Stock</div>
+            <div className="text-[10px] text-slate-500 truncate">Create Challan &amp; Deduct Stock</div>
           </button>
         )}
 
         <button
           type="button"
           onClick={() => setTab('liner_tracker')}
-          className={`p-3.5 rounded-2xl border text-left transition-all ${
+          className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer ${
             tab === 'liner_tracker'
               ? 'border-purple-500 bg-purple-50/70 ring-2 ring-purple-500/20'
               : 'border-slate-200 bg-white hover:bg-slate-50'
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span>Liner Order Buffer</span>
-            <Recycle className="w-4 h-4 text-purple-600" />
+            <Recycle className="w-3.5 h-3.5 text-purple-600" />
           </div>
-          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{liners.length} Specs</div>
-          <div className="text-[11px] text-slate-500">Customer Liner Order vs Buffer</div>
+          <div className="mt-0.5 text-base font-bold text-slate-900 tabular-nums leading-tight">{liners.length} Specs</div>
+          <div className="text-[10px] text-slate-500 truncate">Customer Order vs Buffer</div>
         </button>
       </div>
 
@@ -848,12 +849,12 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
           }
           itemLabel={fgSubMode === 'bales' ? 'FG bag bales' : 'bag conversion runs'}
           header={
-            <div className="p-4 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+            <div className="py-2.5 px-3.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setFgSubMode('bales')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     fgSubMode === 'bales'
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -864,7 +865,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                 <button
                   type="button"
                   onClick={() => setFgSubMode('runs')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     fgSubMode === 'runs'
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -880,7 +881,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                     uiSize="sm"
                     value={catFilter}
                     onChange={(e) => setCatFilter(e.target.value)}
-                    className="!h-9 min-w-[165px]"
+                    wrapperClassName="min-w-[165px]"
                   >
                     {FG_BAG_CATEGORIES.map((c) => (
                       <option key={c.code} value={c.code}>
@@ -893,7 +894,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                     uiSize="sm"
                     value={stageFilter}
                     onChange={(e) => setStageFilter(e.target.value)}
-                    className="!h-9 min-w-[155px]"
+                    wrapperClassName="min-w-[155px]"
                   >
                     <option value="ALL">All Stages</option>
                     {BAG_STAGE_META.map((s) => (
@@ -904,14 +905,14 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                   </ErpSelect>
                 )}
 
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <div className="relative w-52">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={stockSearch}
                     onChange={(e) => setStockSearch(e.target.value)}
                     placeholder="Search bale, SKU, job..."
-                    className="h-9 w-56 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
                   />
                 </div>
               </div>

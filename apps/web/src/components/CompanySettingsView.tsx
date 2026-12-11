@@ -3,13 +3,13 @@ import { hasPermission } from '@jps/shared';
 import { Building2, Lock } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import {
-  ERP_CONTROL_CLS,
   ErpBanner,
   ErpField,
   ErpFormFooter,
   ErpFormSection,
   ErpFormShell,
   ErpInput,
+  ErpTextarea,
 } from './erp/ErpFormKit';
 
 export interface CompanyProfile {
@@ -333,12 +333,11 @@ export function CompanySettingsView({ user }: { user: SessionUser }) {
               />
             </ErpField>
             <ErpField label="Standard PO Terms & Conditions" className="sm:col-span-2">
-              <textarea
+              <ErpTextarea
                 rows={4}
                 disabled={!canEdit}
                 value={defaultPoTerms}
                 onChange={(e) => setDefaultPoTerms(e.target.value)}
-                className={`${ERP_CONTROL_CLS} !h-auto py-2.5 leading-relaxed`}
                 placeholder="1. Mention PO Number on Tax Invoice & E-Way Bill..."
               />
             </ErpField>

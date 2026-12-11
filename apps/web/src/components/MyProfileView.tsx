@@ -21,7 +21,6 @@ import { DEPARTMENT_LABELS, formatRoleTier, type DepartmentCode, type RoleTier }
 import { apiFetch, type SessionUser } from '../lib/api';
 import { UserAvatar } from './erp/UserAvatar';
 import {
-  ERP_CONTROL_CLS,
   ErpBanner,
   ErpField,
   ErpFormFooter,
@@ -29,6 +28,7 @@ import {
   ErpFormShell,
   ErpInput,
   ErpSelect,
+  ErpTextarea,
 } from './erp/ErpFormKit';
 
 export interface TeamMember {
@@ -556,13 +556,12 @@ export const MyProfileView: React.FC<Props> = ({
                     hint={`${form.bio.length}/400`}
                     className="md:col-span-3"
                   >
-                    <textarea
+                    <ErpTextarea
                       rows={3}
                       value={form.bio}
                       onChange={(e) => setForm((f) => ({ ...f, bio: e.target.value }))}
                       maxLength={400}
                       placeholder="Briefly describe your department responsibilities, shift timings, or specializations..."
-                      className={`${ERP_CONTROL_CLS} h-auto py-2.5 resize-y`}
                     />
                   </ErpField>
                 </div>

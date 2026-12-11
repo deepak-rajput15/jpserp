@@ -65,7 +65,16 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   settings: { title: 'Company Profile & PO Settings', subtitle: 'Buyer Bill-To / Ship-To Address, GSTIN & Default PO Terms' },
 };
 
+// Set to false after client demo to re-enable Overview, Store, Production, Dispatch, Helpdesk & Admin
+const DEMO_ONLY_MASTERS_AND_PROCUREMENT = true;
+const DEMO_ENABLED_TABS = new Set<ActiveTab>(['masters', 'parties', 'po']);
+
+function isTabEnabledForDemo(tab: ActiveTab): boolean {
+  return !DEMO_ONLY_MASTERS_AND_PROCUREMENT || DEMO_ENABLED_TABS.has(tab);
+}
+
 function isTabAllowed(tab: ActiveTab, user: SessionUser): boolean {
+  if (!isTabEnabledForDemo(tab)) return false;
   switch (tab) {
     case 'dashboard':
       return hasModuleAccess(user, 'OVERVIEW');
@@ -95,6 +104,11 @@ function isTabAllowed(tab: ActiveTab, user: SessionUser): boolean {
 }
 
 function getLandingTab(user: SessionUser): ActiveTab {
+  if (DEMO_ONLY_MASTERS_AND_PROCUREMENT) {
+    if (hasModuleAccess(user, 'MASTERS')) return 'masters';
+    if (hasModuleAccess(user, 'PROCUREMENT')) return 'po';
+    return 'masters';
+  }
   if (hasModuleAccess(user, 'OVERVIEW')) return 'dashboard';
   if (hasModuleAccess(user, 'STORE')) return 'inventory';
   if (hasModuleAccess(user, 'PRODUCTION')) return 'production';
@@ -154,11 +168,15 @@ export function App() {
       navigateTo(candidate);
       return;
     }
-    if ((candidate === 'production' || candidate === 'dispatch') && hasModuleAccess(user, 'STORE')) {
+    if (!DEMO_ONLY_MASTERS_AND_PROCUREMENT && (candidate === 'production' || candidate === 'dispatch') && hasModuleAccess(user, 'STORE')) {
       navigateTo('inventory');
       return;
     }
-    navigateTo('tickets');
+    if (isTabAllowed('tickets', user)) {
+      navigateTo('tickets');
+    } else if (isTabAllowed('po', user)) {
+      navigateTo('po');
+    }
   }
 
   if (booting) {
@@ -210,6 +228,72 @@ export function App() {
         ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
         : 'bg-amber-500/20 text-amber-300 border-amber-400/30';
 
+  const canOpenProfile = isTabAllowed('profile', user);
+  const canOpenSettings = isTabAllowed('settings', user);
+
+  const renderSidebarItem = (
+    isMobile: boolean,
+    opts: {
+      id: ActiveTab;
+      label: string;
+      icon: typeof LayoutDashboard;
+      activeBgCls?: string;
+      liveBadge?: { text: string; cls: string };
+    }
+  ) => {
+    const Icon = opts.icon;
+    const enabled = isTabEnabledForDemo(opts.id);
+    const active = activeTab === opts.id && enabled;
+    const collapsed = sidebarCollapsed && !isMobile;
+
+    if (!enabled) {
+      return (
+        <button
+          key={opts.id}
+          type="button"
+          disabled
+          aria-disabled="true"
+          title={`${opts.label} — Coming Soon`}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] font-medium text-slate-500/90 opacity-75 cursor-not-allowed"
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Icon className="w-4 h-4 shrink-0 text-slate-500" />
+            {!collapsed && <span className="truncate">{opts.label}</span>}
+          </span>
+          {!collapsed && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700/80 text-slate-400 text-[9px] font-semibold tracking-wide whitespace-nowrap shrink-0">
+              Coming Soon
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={opts.id}
+        type="button"
+        onClick={() => navigateTo(opts.id)}
+        title={opts.label}
+        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
+          active
+            ? `${opts.activeBgCls || 'bg-indigo-600'} text-white shadow-sm`
+            : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+        }`}
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Icon className="w-4 h-4 shrink-0" />
+          {!collapsed && <span className="truncate">{opts.label}</span>}
+        </span>
+        {!collapsed && opts.liveBadge && (
+          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${opts.liveBadge.cls}`}>
+            {opts.liveBadge.text}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   const SidebarBody = (isMobile: boolean) => (
     <div className="flex flex-col h-full bg-slate-900 text-slate-100 select-none">
       {/* Brand Header */}
@@ -241,18 +325,11 @@ export function App() {
                 Dashboard
               </div>
             )}
-            <button
-              onClick={() => navigateTo('dashboard')}
-              title="Factory Overview"
-              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === 'dashboard'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              {(!sidebarCollapsed || isMobile) && <span className="truncate">Overview</span>}
-            </button>
+            {renderSidebarItem(isMobile, {
+              id: 'dashboard',
+              label: 'Overview',
+              icon: LayoutDashboard,
+            })}
           </div>
         )}
 
@@ -265,25 +342,13 @@ export function App() {
             )}
             {masterNavItems
               .filter((i) => i.visible)
-              .map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => navigateTo(item.id)}
-                    title={item.label}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    {(!sidebarCollapsed || isMobile) && <span className="truncate">{item.label}</span>}
-                  </button>
-                );
-              })}
+              .map((item) =>
+                renderSidebarItem(isMobile, {
+                  id: item.id,
+                  label: item.label,
+                  icon: item.icon,
+                })
+              )}
           </div>
         )}
 
@@ -295,25 +360,13 @@ export function App() {
                 2. Procurement
               </div>
             )}
-            <button
-              onClick={() => navigateTo('po')}
-              title="Purchase Orders"
-              className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === 'po'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <FileText className="w-4 h-4 shrink-0" />
-                {(!sidebarCollapsed || isMobile) && <span className="truncate">Purchase Orders</span>}
-              </span>
-              {(!sidebarCollapsed || isMobile) && (
-                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
-                  LIVE
-                </span>
-              )}
-            </button>
+            {renderSidebarItem(isMobile, {
+              id: 'po',
+              label: 'Purchase Orders',
+              icon: FileText,
+              activeBgCls: 'bg-sky-600',
+              liveBadge: { text: 'LIVE', cls: 'bg-sky-500/20 text-sky-300' },
+            })}
           </div>
         )}
 
@@ -325,48 +378,22 @@ export function App() {
                 3. Store &amp; Inventory
               </div>
             )}
-            {canSeeStore && (
-              <button
-                onClick={() => navigateTo('inventory')}
-                title="Inward / Outward"
-                className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                  activeTab === 'inventory'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <ArrowDownUp className="w-4 h-4 shrink-0" />
-                  {(!sidebarCollapsed || isMobile) && <span className="truncate">Inward / Outward</span>}
-                </span>
-                {(!sidebarCollapsed || isMobile) && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                    LIVE
-                  </span>
-                )}
-              </button>
-            )}
-            {canSeeReports && (
-              <button
-                onClick={() => navigateTo('reports')}
-                title="Stock Reports (Daily / Monthly / Yearly)"
-                className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                  activeTab === 'reports'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <BarChart3 className="w-4 h-4 shrink-0" />
-                  {(!sidebarCollapsed || isMobile) && <span className="truncate">Stock Reports</span>}
-                </span>
-                {(!sidebarCollapsed || isMobile) && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                    D/M/Y
-                  </span>
-                )}
-              </button>
-            )}
+            {canSeeStore &&
+              renderSidebarItem(isMobile, {
+                id: 'inventory',
+                label: 'Inward / Outward',
+                icon: ArrowDownUp,
+                activeBgCls: 'bg-emerald-600',
+                liveBadge: { text: 'LIVE', cls: 'bg-emerald-500/20 text-emerald-300' },
+              })}
+            {canSeeReports &&
+              renderSidebarItem(isMobile, {
+                id: 'reports',
+                label: 'Stock Reports',
+                icon: BarChart3,
+                activeBgCls: 'bg-emerald-600',
+                liveBadge: { text: 'D/M/Y', cls: 'bg-emerald-500/20 text-emerald-300' },
+              })}
           </div>
         )}
 
@@ -378,25 +405,12 @@ export function App() {
                 4. Production
               </div>
             )}
-            <button
-              onClick={() => navigateTo('production')}
-              title="Looms & Lamination"
-              className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === 'production'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <Factory className="w-4 h-4 shrink-0" />
-                {(!sidebarCollapsed || isMobile) && <span className="truncate">Looms &amp; Lamination</span>}
-              </span>
-              {(!sidebarCollapsed || isMobile) && (
-                <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-bold">
-                  LIVE
-                </span>
-              )}
-            </button>
+            {renderSidebarItem(isMobile, {
+              id: 'production',
+              label: 'Looms & Lamination',
+              icon: Factory,
+              liveBadge: { text: 'LIVE', cls: 'bg-indigo-500/20 text-indigo-300' },
+            })}
           </div>
         )}
 
@@ -408,25 +422,13 @@ export function App() {
                 5. Finishing &amp; Dispatch
               </div>
             )}
-            <button
-              onClick={() => navigateTo('dispatch')}
-              title="Bags & Dispatch"
-              className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === 'dispatch'
-                  ? 'bg-rose-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <Truck className="w-4 h-4 shrink-0" />
-                {(!sidebarCollapsed || isMobile) && <span className="truncate">Bags &amp; Dispatch</span>}
-              </span>
-              {(!sidebarCollapsed || isMobile) && (
-                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold">
-                  LIVE
-                </span>
-              )}
-            </button>
+            {renderSidebarItem(isMobile, {
+              id: 'dispatch',
+              label: 'Bags & Dispatch',
+              icon: Truck,
+              activeBgCls: 'bg-rose-600',
+              liveBadge: { text: 'LIVE', cls: 'bg-rose-500/20 text-rose-300' },
+            })}
           </div>
         )}
 
@@ -437,30 +439,17 @@ export function App() {
               Helpdesk &amp; Alerts
             </div>
           )}
-          <button
-            onClick={() => navigateTo('tickets')}
-            title="Tickets & Alerts"
-            className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-              activeTab === 'tickets'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Ticket className="w-4 h-4 shrink-0" />
-            {(!sidebarCollapsed || isMobile) && <span className="truncate">Tickets &amp; Alerts</span>}
-          </button>
-          <button
-            onClick={() => navigateTo('profile')}
-            title="My Profile & Team"
-            className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-              activeTab === 'profile'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <UserCircle className="w-4 h-4 shrink-0" />
-            {(!sidebarCollapsed || isMobile) && <span className="truncate">My Profile &amp; Team</span>}
-          </button>
+          {renderSidebarItem(isMobile, {
+            id: 'tickets',
+            label: 'Tickets & Alerts',
+            icon: Ticket,
+            activeBgCls: 'bg-amber-600',
+          })}
+          {renderSidebarItem(isMobile, {
+            id: 'profile',
+            label: 'My Profile & Team',
+            icon: UserCircle,
+          })}
         </div>
 
         {/* Administration & Settings */}
@@ -473,25 +462,13 @@ export function App() {
             )}
             {adminNavItems
               .filter((i) => i.visible)
-              .map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => navigateTo(item.id)}
-                    title={item.label}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    {(!sidebarCollapsed || isMobile) && <span className="truncate">{item.label}</span>}
-                  </button>
-                );
-              })}
+              .map((item) =>
+                renderSidebarItem(isMobile, {
+                  id: item.id,
+                  label: item.label,
+                  icon: item.icon,
+                })
+              )}
           </div>
         )}
       </div>
@@ -501,9 +478,12 @@ export function App() {
         {!sidebarCollapsed || isMobile ? (
           <button
             type="button"
-            onClick={() => navigateTo('profile')}
-            title="Open My Profile & Team Directory"
-            className="w-full text-left p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 transition-colors flex items-center gap-2.5 cursor-pointer"
+            disabled={!canOpenProfile}
+            onClick={canOpenProfile ? () => navigateTo('profile') : undefined}
+            title={canOpenProfile ? 'Open My Profile & Team Directory' : user.name}
+            className={`w-full text-left p-2.5 rounded-xl bg-slate-800/80 transition-colors flex items-center gap-2.5 ${
+              canOpenProfile ? 'hover:bg-slate-800 cursor-pointer' : 'cursor-default'
+            }`}
           >
             <UserAvatar name={user.name} avatarUrl={user.avatarUrl} size="sm" />
             <div className="min-w-0 flex-1 space-y-0.5">
@@ -524,8 +504,8 @@ export function App() {
               name={user.name}
               avatarUrl={user.avatarUrl}
               size="sm"
-              title={`${user.name} — Click to open Profile`}
-              onClick={() => navigateTo('profile')}
+              title={canOpenProfile ? `${user.name} — Click to open Profile` : user.name}
+              onClick={canOpenProfile ? () => navigateTo('profile') : undefined}
             />
           </div>
         )}
@@ -586,8 +566,8 @@ export function App() {
               name={user.name}
               avatarUrl={user.avatarUrl}
               size="sm"
-              title={`${user.name} — My Profile & Team`}
-              onClick={() => navigateTo('profile')}
+              title={canOpenProfile ? `${user.name} — My Profile & Team` : user.name}
+              onClick={canOpenProfile ? () => navigateTo('profile') : undefined}
               className="ring-1 ring-slate-200"
             />
             <button
@@ -603,7 +583,18 @@ export function App() {
 
         <main className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-2.5 sm:py-3">
           <div className="max-w-7xl w-full h-full min-h-0 mx-auto flex flex-col">
-            {activeTab === 'dashboard' && canSeeOverview && (
+            {!isTabAllowed(activeTab, user) && (
+              <div className="m-auto max-w-md bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-2 shadow-2xs">
+                <span className="inline-block px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-700">
+                  Client Demo Mode
+                </span>
+                <h2 className="text-base font-bold text-slate-900">Master Data &amp; Procurement Demo</h2>
+                <p className="text-xs text-slate-500">
+                  Other modules are marked Coming Soon for this demo. Sign in with Owner / Admin (`OWN001`) or Accounts (`MGR002`) to view Master Data &amp; Purchase Orders.
+                </p>
+              </div>
+            )}
+            {activeTab === 'dashboard' && canSeeOverview && isTabAllowed('dashboard', user) && (
               <DashboardView
                 onOpenCategory={(code) => {
                   setCatShortcut(code);
@@ -613,17 +604,22 @@ export function App() {
             )}
             {activeTab === 'masters' && canSeeMasters && <MasterCatalogView user={user} initialCategoryCode={catShortcut} />}
             {activeTab === 'parties' && canSeeMasters && <PartiesView user={user} />}
-            {activeTab === 'po' && canSeeProcurement && <PurchaseOrdersView user={user} onOpenCompanySettings={() => navigateTo('settings')} />}
-            {activeTab === 'inventory' && canSeeStore && <InwardOutwardView user={user} />}
-            {activeTab === 'reports' && canSeeReports && <StockReportsView user={user} />}
-            {activeTab === 'production' && canSeeProduction && <ProductionView user={user} />}
-            {activeTab === 'dispatch' && canSeeDispatch && <BagsDispatchView user={user} />}
-            {activeTab === 'tickets' && (
+            {activeTab === 'po' && canSeeProcurement && (
+              <PurchaseOrdersView
+                user={user}
+                onOpenCompanySettings={canOpenSettings ? () => navigateTo('settings') : undefined}
+              />
+            )}
+            {activeTab === 'inventory' && canSeeStore && isTabAllowed('inventory', user) && <InwardOutwardView user={user} />}
+            {activeTab === 'reports' && canSeeReports && isTabAllowed('reports', user) && <StockReportsView user={user} />}
+            {activeTab === 'production' && canSeeProduction && isTabAllowed('production', user) && <ProductionView user={user} />}
+            {activeTab === 'dispatch' && canSeeDispatch && isTabAllowed('dispatch', user) && <BagsDispatchView user={user} />}
+            {activeTab === 'tickets' && isTabAllowed('tickets', user) && (
               <TicketsView user={user} onAlertsChanged={() => setAlertRefreshKey((k) => k + 1)} />
             )}
-            {activeTab === 'profile' && <MyProfileView user={user} onUserUpdated={setUser} />}
-            {activeTab === 'staff' && canSeeStaff && <StaffRbacView user={user} />}
-            {activeTab === 'settings' && canSeeAdmin && <CompanySettingsView user={user} />}
+            {activeTab === 'profile' && isTabAllowed('profile', user) && <MyProfileView user={user} onUserUpdated={setUser} />}
+            {activeTab === 'staff' && canSeeStaff && isTabAllowed('staff', user) && <StaffRbacView user={user} />}
+            {activeTab === 'settings' && canSeeAdmin && isTabAllowed('settings', user) && <CompanySettingsView user={user} />}
           </div>
         </main>
       </div>

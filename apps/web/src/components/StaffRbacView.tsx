@@ -11,9 +11,9 @@ import {
   type ErpModuleCode,
   type RoleTier,
 } from '@jps/shared';
-import { UserPlus, Shield, Eye, EyeOff, SlidersHorizontal, X } from 'lucide-react';
+import { UserPlus, Shield, Eye, EyeOff, SlidersHorizontal } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
-import { ErpSelect } from './erp/ErpFormKit';
+import { ErpField, ErpFormModal, ErpFormSection, ErpInput, ErpSelect } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 import { UserAvatar } from './erp/UserAvatar';
 
@@ -329,226 +329,247 @@ export function StaffRbacView({ user }: { user: SessionUser }) {
 
       {/* Create Staff Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="text-base font-bold">Onboard Staff Member</h3>
-              <button onClick={() => setShowCreate(false)}><X className="w-5 h-5 text-slate-400" /></button>
+        <ErpFormModal
+          title="Onboard Staff Member"
+          subtitle="Create employee login with department-isolated modules and role permissions"
+          icon={<UserPlus className="w-4 h-4" />}
+          maxWidth="xl"
+          onClose={() => setShowCreate(false)}
+          onSubmit={handleCreate}
+          submitLabel="Create Staff Account"
+          footerNote="User receives instant access based on selected modules"
+        >
+          <ErpFormSection
+            step={1}
+            title="Employee Identity & Login Credentials"
+            subtitle="Unique Emp Code and mobile number can both be used to sign in"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <ErpField label="Employee Code" required>
+                <ErpInput type="text" required value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="e.g. SUP002" className="uppercase font-mono" />
+              </ErpField>
+              <ErpField label="Phone" required>
+                <ErpInput type="text" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="9876543210" className="font-mono" />
+              </ErpField>
+              <ErpField label="Full Name" required>
+                <ErpInput type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Ramesh Kumar" />
+              </ErpField>
+              <ErpField label="Initial Password" required hint="Min 6 characters">
+                <ErpInput type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••" />
+              </ErpField>
             </div>
-            <form onSubmit={handleCreate} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Employee Code *</span>
-                  <input type="text" required value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="e.g. SUP002" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase" />
-                </label>
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Phone *</span>
-                  <input type="text" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="9876543210" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                </label>
-              </div>
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Full Name *</span>
-                <input type="text" required value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Initial Password *</span>
-                <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Access Role *</span>
-                  <ErpSelect
-                    value={tier}
-                    onChange={(e) => {
-                      const nextTier = e.target.value as RoleTier;
-                      setTier(nextTier);
-                      setCreateModules(getDefaultModulesForUser(nextTier, departmentCode));
-                    }}
-                  >
-                    <option value="TIER_1">Owner / Super Admin</option>
-                    <option value="TIER_2">Dept Manager / Supervisor</option>
-                    <option value="TIER_3">Floor / Store Operator</option>
-                  </ErpSelect>
-                </label>
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Department *</span>
-                  <ErpSelect
-                    value={departmentCode}
-                    onChange={(e) => {
-                      const nextDept = e.target.value as DepartmentCode;
-                      setDepartmentCode(nextDept);
-                      setCreateModules(getDefaultModulesForUser(tier, nextDept));
-                    }}
-                  >
-                    {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>{v}</option>
-                    ))}
-                  </ErpSelect>
-                </label>
-              </div>
-              {tier !== 'TIER_1' && (
-                <div className="space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="font-semibold text-slate-700">Dashboard / Module Access *</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {ERP_MODULES.map((m) => (
-                      <label key={m.code} className="flex items-center gap-2 p-1.5 rounded-lg bg-white border border-slate-200 cursor-pointer">
+          </ErpFormSection>
+
+          <ErpFormSection
+            step={2}
+            tinted
+            title="Role, Department & Module Access"
+            subtitle="Choose access role and restrict sidebar & dashboard visibility"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <ErpField label="Access Role" required>
+                <ErpSelect
+                  value={tier}
+                  onChange={(e) => {
+                    const nextTier = e.target.value as RoleTier;
+                    setTier(nextTier);
+                    setCreateModules(getDefaultModulesForUser(nextTier, departmentCode));
+                  }}
+                >
+                  <option value="TIER_1">Owner / Super Admin</option>
+                  <option value="TIER_2">Dept Manager / Supervisor</option>
+                  <option value="TIER_3">Floor / Store Operator</option>
+                </ErpSelect>
+              </ErpField>
+              <ErpField label="Department" required>
+                <ErpSelect
+                  value={departmentCode}
+                  onChange={(e) => {
+                    const nextDept = e.target.value as DepartmentCode;
+                    setDepartmentCode(nextDept);
+                    setCreateModules(getDefaultModulesForUser(tier, nextDept));
+                  }}
+                >
+                  {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </ErpSelect>
+              </ErpField>
+            </div>
+
+            {tier !== 'TIER_1' && (
+              <div className="space-y-2 p-3.5 rounded-xl bg-white border border-slate-200">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Dashboard / Module Access *
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {ERP_MODULES.map((m) => {
+                    const checked = createModules.includes(m.code);
+                    return (
+                      <label
+                        key={m.code}
+                        className={`flex items-center gap-2.5 p-2 rounded-xl border text-xs cursor-pointer transition-all ${
+                          checked ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950 font-semibold' : 'bg-slate-50/60 border-slate-200 text-slate-700 hover:bg-white'
+                        }`}
+                      >
                         <input
                           type="checkbox"
-                          checked={createModules.includes(m.code)}
+                          checked={checked}
                           onChange={() => setCreateModules((prev) => toggleModuleInList(prev, m.code))}
                           className="accent-indigo-600"
                         />
-                        <span className="font-medium text-slate-800">{m.label}</span>
+                        <span>{m.label}</span>
                       </label>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
-              )}
-              {tier === 'TIER_2' && (
-                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border">
-                  <input type="checkbox" checked={canViewRates} onChange={(e) => setCanViewRates(e.target.checked)} />
-                  <span>Allow viewing Purchase Rates &amp; Vendor Prices</span>
-                </label>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-lg border font-semibold">Cancel</button>
-                <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold">Create Staff Account</button>
               </div>
-            </form>
-          </div>
-        </div>
+            )}
+
+            {tier === 'TIER_2' && (
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={canViewRates} onChange={(e) => setCanViewRates(e.target.checked)} className="accent-indigo-600" />
+                <span>Allow viewing Purchase Rates &amp; Vendor Prices</span>
+              </label>
+            )}
+          </ErpFormSection>
+        </ErpFormModal>
       )}
 
       {/* Edit Staff Modules & Permissions Modal */}
       {editRow && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b pb-3">
-              <div>
-                <h3 className="text-base font-bold">Edit Access — {editRow.name} ({editRow.empCode})</h3>
-                <p className="text-xs text-slate-500">Restrict or grant ERP sidebar modules, role, and rate access</p>
-              </div>
-              <button onClick={() => setEditRow(null)}><X className="w-5 h-5 text-slate-400" /></button>
+        <ErpFormModal
+          title={`Edit Access — ${editRow.name}`}
+          badge={editRow.empCode}
+          subtitle="Restrict or grant ERP sidebar modules, role, and rate visibility"
+          icon={<SlidersHorizontal className="w-4 h-4" />}
+          maxWidth="xl"
+          onClose={() => setEditRow(null)}
+          onSubmit={handleSaveEditAccess}
+          submitLabel="Save Permissions"
+          footerNote="Changes apply on user's next API request"
+        >
+          <ErpFormSection
+            step={1}
+            title="Role & Department Assignment"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <ErpField label="Access Role">
+                <ErpSelect
+                  value={editTier}
+                  onChange={(e) => setEditTier(e.target.value as RoleTier)}
+                >
+                  <option value="TIER_1">Owner / Super Admin</option>
+                  <option value="TIER_2">Dept Manager / Supervisor</option>
+                  <option value="TIER_3">Floor / Store Operator</option>
+                </ErpSelect>
+              </ErpField>
+              <ErpField label="Department">
+                <ErpSelect
+                  value={editDept}
+                  onChange={(e) => {
+                    const nextDept = e.target.value as DepartmentCode;
+                    setEditDept(nextDept);
+                    setEditModules(getDefaultModulesForUser(editTier, nextDept));
+                  }}
+                >
+                  {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </ErpSelect>
+              </ErpField>
             </div>
-            <form onSubmit={handleSaveEditAccess} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Access Role</span>
-                  <ErpSelect
-                    value={editTier}
-                    onChange={(e) => setEditTier(e.target.value as RoleTier)}
-                  >
-                    <option value="TIER_1">Owner / Super Admin</option>
-                    <option value="TIER_2">Dept Manager / Supervisor</option>
-                    <option value="TIER_3">Floor / Store Operator</option>
-                  </ErpSelect>
-                </label>
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700">Department</span>
-                  <ErpSelect
-                    value={editDept}
-                    onChange={(e) => {
-                      const nextDept = e.target.value as DepartmentCode;
-                      setEditDept(nextDept);
-                      setEditModules(getDefaultModulesForUser(editTier, nextDept));
-                    }}
-                  >
-                    {Object.entries(DEPARTMENT_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>{v}</option>
-                    ))}
-                  </ErpSelect>
-                </label>
-              </div>
+          </ErpFormSection>
 
-              {editTier !== 'TIER_1' && (
-                <div className="space-y-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-slate-800">Visible Dashboard &amp; Sidebar Modules</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditModules(['STORE'])}
-                        className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold"
-                      >
-                        Store Only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditModules(['PRODUCTION'])}
-                        className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-semibold"
-                      >
-                        Production Only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditModules(['DISPATCH'])}
-                        className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-semibold"
-                      >
-                        Dispatch Only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditModules(['STORE', 'PROCUREMENT'])}
-                        className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold"
-                      >
-                        Store + PO
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditModules(ERP_MODULES.map((m) => m.code))}
-                        className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold"
-                      >
-                        All {ERP_MODULES.length}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    {ERP_MODULES.map((m) => {
-                      const checked = editModules.includes(m.code);
-                      return (
-                        <label
-                          key={m.code}
-                          className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer ${
-                            checked ? 'bg-white border-indigo-400 ring-1 ring-indigo-200' : 'bg-white/60 border-slate-200'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => setEditModules((prev) => toggleModuleInList(prev, m.code))}
-                            className="mt-0.5 accent-indigo-600"
-                          />
-                          <div>
-                            <div className="font-semibold text-slate-900">{m.label}</div>
-                            <div className="text-[11px] text-slate-500">{m.description}</div>
-                          </div>
-                        </label>
-                      );
-                    })}
+          <ErpFormSection
+            step={2}
+            tinted
+            title="Module Access & Security Toggles"
+            subtitle="Use presets for single-department isolation or toggle individual modules"
+          >
+            {editTier !== 'TIER_1' && (
+              <div className="space-y-2.5 p-3.5 rounded-xl bg-white border border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800">Visible Dashboard &amp; Sidebar Modules</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditModules(['STORE'])}
+                      className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold hover:bg-emerald-200 cursor-pointer"
+                    >
+                      Store Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModules(['PRODUCTION'])}
+                      className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 font-semibold hover:bg-purple-200 cursor-pointer"
+                    >
+                      Production Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModules(['DISPATCH'])}
+                      className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-semibold hover:bg-rose-200 cursor-pointer"
+                    >
+                      Dispatch Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModules(['STORE', 'PROCUREMENT'])}
+                      className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 font-semibold hover:bg-sky-200 cursor-pointer"
+                    >
+                      Store + PO
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModules(ERP_MODULES.map((m) => m.code))}
+                      className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-800 font-semibold hover:bg-slate-300 cursor-pointer"
+                    >
+                      All {ERP_MODULES.length}
+                    </button>
                   </div>
                 </div>
-              )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
+                  {ERP_MODULES.map((m) => {
+                    const checked = editModules.includes(m.code);
+                    return (
+                      <label
+                        key={m.code}
+                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-all ${
+                          checked ? 'bg-indigo-50/60 border-indigo-400 ring-1 ring-indigo-200' : 'bg-slate-50/60 border-slate-200 hover:bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setEditModules((prev) => toggleModuleInList(prev, m.code))}
+                          className="mt-0.5 accent-indigo-600"
+                        />
+                        <div>
+                          <div className="font-semibold text-slate-900">{m.label}</div>
+                          <div className="text-[11px] text-slate-500">{m.description}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-              <div className="flex flex-wrap gap-3">
-                {editTier === 'TIER_2' && (
-                  <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border cursor-pointer">
-                    <input type="checkbox" checked={editRates} onChange={(e) => setEditRates(e.target.checked)} />
-                    <span>Allow Purchase Rates</span>
-                  </label>
-                )}
-                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border cursor-pointer">
-                  <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
-                  <span>Account Active</span>
+            <div className="flex flex-wrap gap-3 text-xs">
+              {editTier === 'TIER_2' && (
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-medium text-slate-700">
+                  <input type="checkbox" checked={editRates} onChange={(e) => setEditRates(e.target.checked)} className="accent-indigo-600" />
+                  <span>Allow Purchase Rates</span>
                 </label>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onClick={() => setEditRow(null)} className="px-4 py-2 rounded-lg border font-semibold">Cancel</button>
-                <button type="submit" className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Save Permissions</button>
-              </div>
-            </form>
-          </div>
-        </div>
+              )}
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-medium text-slate-700">
+                <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} className="accent-indigo-600" />
+                <span>Account Active</span>
+              </label>
+            </div>
+          </ErpFormSection>
+        </ErpFormModal>
       )}
     </div>
   );
