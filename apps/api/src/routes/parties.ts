@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import {
   createLinerSpecSchema,
   createPartySchema,
+  partyRoleSchema,
+  updatePartySchema,
   upsertVendorRateSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
@@ -14,14 +16,18 @@ export async function partyRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, requirePermission('PARTY_READ')] },
     async (request, reply) => {
       const { role, q } = request.query as {
-        role?: 'VENDOR' | 'CUSTOMER' | 'JOBWORKER' | 'TRANSPORTER';
+        role?: 'VENDOR' | 'MANUFACTURER' | 'CUSTOMER' | 'JOBWORKER' | 'TRANSPORTER';
         q?: string;
       };
+      const validRole = role ? partyRoleSchema.safeParse(role) : null;
+      if (role && !validRole?.success) {
+        return reply.status(400).send({ error: 'Invalid role filter' });
+      }
 
       const parties = await prisma.party.findMany({
         where: {
           isActive: true,
-          ...(role ? { roles: { has: role } } : {}),
+          ...(validRole?.success ? { roles: { has: validRole.data } } : {}),
           ...(q
             ? {
                 OR: [
@@ -57,9 +63,15 @@ export async function partyRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
+      const autoPrefix =
+        d.roles.length === 1 && d.roles[0] === 'MANUFACTURER'
+          ? 'MFG'
+          : d.roles.length === 1 && d.roles[0] === 'VENDOR'
+            ? 'VND'
+            : 'PTY';
       const baseCode =
         d.partyCode ||
-        `PTY-${d.name
+        `${autoPrefix}-${d.name
           .toUpperCase()
           .replace(/[^A-Z0-9]+/g, '_')
           .replace(/^_|_$/g, '')
@@ -114,6 +126,84 @@ export async function partyRoutes(app: FastifyInstance) {
       });
 
       return reply.status(201).send({ party: created });
+    }
+  );
+
+  app.patch(
+    '/api/v1/parties/:id',
+    { preHandler: [app.authenticate, requirePermission('PARTY_EDIT')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = updatePartySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+
+      const existing = await prisma.party.findUnique({
+        where: { id },
+        include: { contacts: true },
+      });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Party not found' });
+      }
+
+      const d = parsed.data;
+      const updated = await prisma.$transaction(async (tx) => {
+        if (d.primaryContact) {
+          const primary = existing.contacts.find((c) => c.isPrimary) || existing.contacts[0];
+          if (primary) {
+            await tx.partyContact.update({
+              where: { id: primary.id },
+              data: {
+                name: d.primaryContact.name,
+                phone: d.primaryContact.phone,
+                email: d.primaryContact.email || null,
+                designation: d.primaryContact.designation ?? primary.designation,
+                isPrimary: true,
+              },
+            });
+          } else {
+            await tx.partyContact.create({
+              data: {
+                partyId: id,
+                name: d.primaryContact.name,
+                phone: d.primaryContact.phone,
+                email: d.primaryContact.email || null,
+                designation: d.primaryContact.designation ?? null,
+                isPrimary: true,
+              },
+            });
+          }
+        }
+
+        return tx.party.update({
+          where: { id },
+          data: {
+            ...(d.name !== undefined ? { name: d.name.toUpperCase() } : {}),
+            ...(d.roles !== undefined ? { roles: d.roles } : {}),
+            ...(d.email !== undefined ? { email: d.email || null } : {}),
+            ...(d.gstin !== undefined ? { gstin: d.gstin || null } : {}),
+            ...(d.pan !== undefined ? { pan: d.pan || null } : {}),
+            ...(d.city !== undefined ? { city: d.city || null } : {}),
+            ...(d.state !== undefined ? { state: d.state || null } : {}),
+            ...(d.pincode !== undefined ? { pincode: d.pincode || null } : {}),
+            ...(d.address !== undefined ? { address: d.address || null } : {}),
+            ...(d.creditDays !== undefined ? { creditDays: d.creditDays } : {}),
+          },
+          include: { contacts: true, linerSpecs: true },
+        });
+      });
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'PARTY_UPDATE',
+        entityType: 'PARTY',
+        entityId: id,
+        before: { name: existing.name, roles: existing.roles, gstin: existing.gstin },
+        after: { name: updated.name, roles: updated.roles, gstin: updated.gstin },
+      });
+
+      return { party: updated };
     }
   );
 

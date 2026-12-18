@@ -34,6 +34,7 @@ interface StockSummaryRow {
   skuCode: string;
   displayName: string;
   aliases?: string[];
+  poDescriptions?: string[];
   baseUom: string;
   categoryCode: string;
   categoryName: string;
@@ -72,6 +73,11 @@ interface StockUnitRow {
     category: { code: string; name: string; group: string };
   };
   vendor: { id: string; name: string } | null;
+  poReceipts?: Array<{
+    invoiceDetail: string;
+    po?: { poNumber: string } | null;
+    poItem?: { descriptionOverride: string | null } | null;
+  }>;
 }
 
 interface LedgerRow {
@@ -89,7 +95,15 @@ interface LedgerRow {
   ratePerKg: string | null;
   remarks: string | null;
   item: { skuCode: string; displayName: string; category: { code: string; name: string } };
-  stockUnit: { rollNo: string; status: string } | null;
+  stockUnit: {
+    rollNo: string;
+    status: string;
+    poReceipts?: Array<{
+      invoiceDetail: string;
+      po?: { poNumber: string } | null;
+      poItem?: { descriptionOverride: string | null } | null;
+    }>;
+  } | null;
   vendor: { name: string } | null;
   createdBy: { empCode: string; name: string } | null;
 }
@@ -456,7 +470,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && loadStockData()}
-                  placeholder="Search Roll No / Item..."
+                  placeholder="Search Roll No, Item, PO Desc..."
                   className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
                 />
               </div>
@@ -493,6 +507,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900">{u.item.displayName}</div>
                           <div className="text-[11px] text-slate-500">{u.item.category.name}</div>
+                          {u.poReceipts?.[0]?.poItem?.descriptionOverride &&
+                            u.poReceipts[0].poItem.descriptionOverride !== u.item.displayName && (
+                              <div className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800">
+                                PO Desc ({u.poReceipts[0].po?.poNumber || 'PO'}): {u.poReceipts[0].poItem.descriptionOverride}
+                              </div>
+                            )}
                           {u.item.aliases && u.item.aliases.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-0.5">
                               {u.item.aliases.map((al) => (
@@ -510,8 +530,15 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                           {u.vendor?.name || u.companyName || '—'}
                           {u.challanNo && <div className="text-[11px] text-slate-400">Ch: {u.challanNo}</div>}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-700">
-                          {Number(u.remainingNetKg).toLocaleString()} kg
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          <div className="font-bold text-emerald-700">
+                            {Number(u.remainingNetKg).toLocaleString()} kg
+                          </div>
+                          {Number(u.coreKg) > 0 && (
+                            <div className="text-[10px] font-normal text-slate-400">
+                              Gross {Number(u.grossKg)} − Core {Number(u.coreKg)}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums">
                           {Number(u.remainingMtr) > 0 ? `${Number(u.remainingMtr).toLocaleString()} m` : `${u.remainingNos} nos`}
@@ -570,9 +597,9 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                           <div className="text-[11px] font-mono text-slate-400">{r.skuCode}</div>
                         </td>
                         <td className="py-2.5 px-3">
-                          {r.aliases && r.aliases.length > 0 ? (
+                          {(r.aliases && r.aliases.length > 0) || (r.poDescriptions && r.poDescriptions.length > 0) ? (
                             <div className="flex flex-wrap gap-1">
-                              {r.aliases.map((al) => (
+                              {(r.aliases ?? []).map((al) => (
                                 <span
                                   key={al}
                                   className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono font-semibold text-indigo-800"
@@ -580,6 +607,18 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                   {al}
                                 </span>
                               ))}
+                              {(r.poDescriptions ?? [])
+                                .filter((d) => d !== r.displayName)
+                                .slice(0, 3)
+                                .map((d) => (
+                                  <span
+                                    key={d}
+                                    title={`PO Print Description mapped to ${r.displayName}`}
+                                    className="px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800"
+                                  >
+                                    PO: {d}
+                                  </span>
+                                ))}
                             </div>
                           ) : (
                             <span className="text-xs text-slate-400">—</span>
@@ -963,7 +1002,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && loadLedger()}
-                  placeholder="Search Roll, Job Name, Item..."
+                  placeholder="Search Roll, Job, Item, PO Desc..."
                   className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
                 />
               </div>
@@ -1011,6 +1050,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900">{l.item.displayName}</div>
+                          {l.stockUnit?.poReceipts?.[0]?.poItem?.descriptionOverride &&
+                            l.stockUnit.poReceipts[0].poItem.descriptionOverride !== l.item.displayName && (
+                              <div className="text-[10px] text-sky-700 font-medium">
+                                PO: {l.stockUnit.poReceipts[0].poItem.descriptionOverride}
+                              </div>
+                            )}
                           <div className="text-[11px] font-mono text-indigo-600">{l.stockUnit?.rollNo || '—'}</div>
                         </td>
                         <td className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${delta >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>

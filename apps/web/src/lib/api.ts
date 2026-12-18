@@ -61,3 +61,21 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   }
   return data as T;
 }
+
+export async function apiFetchBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(apiUrl(path), { headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Download failed (${res.status})`);
+  }
+  const cd = res.headers.get('content-disposition') || '';
+  const match = cd.match(/filename="?([^"]+)"?/i);
+  const blob = await res.blob();
+  return { blob, filename: match ? match[1] : null };
+}

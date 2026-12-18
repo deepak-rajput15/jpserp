@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { formatRoleTier, hasPermission } from '@jps/shared';
-import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search } from 'lucide-react';
+import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, Edit3, Check } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpField, ErpFormModal, ErpFormSection, ErpInput } from './erp/ErpFormKit';
 import { ErpPagination, usePagination } from './erp/ErpTableKit';
@@ -33,13 +33,26 @@ interface Party {
   }>;
 }
 
+const PARTY_ROLES = ['VENDOR', 'MANUFACTURER', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'] as const;
+
+const PARTY_ROLE_BADGE: Record<string, string> = {
+  VENDOR: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  MANUFACTURER: 'bg-purple-50 text-purple-700 border-purple-200',
+  CUSTOMER: 'bg-sky-50 text-sky-700 border-sky-200',
+  JOBWORKER: 'bg-amber-50 text-amber-700 border-amber-200',
+  TRANSPORTER: 'bg-slate-100 text-slate-700 border-slate-200',
+};
+
 export function PartiesView({ user }: { user: SessionUser }) {
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [parties, setParties] = useState<Party[]>([]);
   const [selected, setSelected] = useState<Party | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [editingParty, setEditingParty] = useState<Party | null>(null);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   // Create party form
   const [name, setName] = useState('');
@@ -81,43 +94,100 @@ export function PartiesView({ user }: { user: SessionUser }) {
     loadParties();
   }, [roleFilter]);
 
-  async function handleCreateParty(e: React.FormEvent) {
+  function openCreateModal() {
+    setEditingParty(null);
+    setModalError('');
+    setName('');
+    setPartyCode('');
+    setRoles(roleFilter !== 'ALL' ? [roleFilter] : ['VENDOR']);
+    setGstin('');
+    setEmail('');
+    setAddress('');
+    setCity('');
+    setStateName('');
+    setPincode('');
+    setContactName('');
+    setContactPhone('');
+    setContactEmail('');
+    setShowCreate(true);
+  }
+
+  function openEditModal(p: Party) {
+    const primary = p.contacts.find((c) => c.isPrimary) || p.contacts[0];
+    setEditingParty(p);
+    setModalError('');
+    setName(p.name);
+    setPartyCode(p.partyCode);
+    setRoles(p.roles.length > 0 ? p.roles : ['VENDOR']);
+    setGstin(p.gstin || '');
+    setEmail(p.email || '');
+    setAddress(p.address || '');
+    setCity(p.city || '');
+    setStateName(p.state || '');
+    setPincode(p.pincode || '');
+    setContactName(primary?.name || '');
+    setContactPhone(primary?.phone || '');
+    setContactEmail(primary?.email || '');
+    setShowCreate(true);
+  }
+
+  async function handleSaveParty(e: React.FormEvent) {
     e.preventDefault();
-    setError('');
+    setModalError('');
+    setSubmitting(true);
     try {
-      await apiFetch('/api/v1/parties', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          partyCode: partyCode.trim() || undefined,
-          roles,
-          gstin,
-          email,
-          address,
-          city,
-          state: stateName,
-          pincode,
-          contacts:
-            contactName && contactPhone
-              ? [{ name: contactName, phone: contactPhone, email: contactEmail || email || '', isPrimary: true }]
-              : [],
-        }),
-      });
-      setShowCreate(false);
-      setName('');
-      setPartyCode('');
-      setGstin('');
-      setEmail('');
-      setAddress('');
-      setCity('');
-      setStateName('');
-      setPincode('');
-      setContactName('');
-      setContactPhone('');
-      setContactEmail('');
-      await loadParties();
+      if (editingParty) {
+        const res = await apiFetch<{ party: Party }>(`/api/v1/parties/${editingParty.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name,
+            roles,
+            gstin,
+            email,
+            address,
+            city,
+            state: stateName,
+            pincode,
+            primaryContact:
+              contactName.trim() && contactPhone.trim()
+                ? {
+                    name: contactName.trim(),
+                    phone: contactPhone.trim(),
+                    email: contactEmail.trim() || email.trim() || '',
+                  }
+                : undefined,
+          }),
+        });
+        setShowCreate(false);
+        setEditingParty(null);
+        await loadParties();
+        setSelected((prev) => (prev && prev.id === res.party.id ? { ...prev, ...res.party } : prev));
+      } else {
+        await apiFetch('/api/v1/parties', {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            partyCode: partyCode.trim() || undefined,
+            roles,
+            gstin,
+            email,
+            address,
+            city,
+            state: stateName,
+            pincode,
+            contacts:
+              contactName && contactPhone
+                ? [{ name: contactName, phone: contactPhone, email: contactEmail || email || '', isPrimary: true }]
+                : [],
+          }),
+        });
+        setShowCreate(false);
+        await loadParties();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create party');
+      setModalError(err instanceof Error ? err.message : 'Failed to save party');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -173,15 +243,15 @@ export function PartiesView({ user }: { user: SessionUser }) {
     <div className="h-full min-h-0 flex flex-col gap-4">
       <div className="shrink-0 bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
-          {['ALL', 'VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'].map((r) => (
+          {['ALL', ...PARTY_ROLES].map((r) => (
             <button
               key={r}
               onClick={() => {
                 setRoleFilter(r);
                 partiesPagination.resetPage();
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                roleFilter === r ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                roleFilter === r ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
               {r}
@@ -204,11 +274,11 @@ export function PartiesView({ user }: { user: SessionUser }) {
           </div>
           {canCreate && (
             <button
-              onClick={() => setShowCreate(true)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              Onboard Vendor / Party
+              Onboard Vendor / Mfg / Party
             </button>
           )}
         </div>
@@ -249,7 +319,12 @@ export function PartiesView({ user }: { user: SessionUser }) {
                     </div>
                     <div className="flex flex-wrap gap-1 mt-2">
                       {p.roles.map((r) => (
-                        <span key={r} className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700">
+                        <span
+                          key={r}
+                          className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${
+                            PARTY_ROLE_BADGE[r] || 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          }`}
+                        >
                           {r}
                         </span>
                       ))}
@@ -286,9 +361,34 @@ export function PartiesView({ user }: { user: SessionUser }) {
             </div>
           ) : (
             <>
-              <div className="border-b border-slate-200 pb-3 space-y-1">
-                <div className="text-xs font-mono text-indigo-600">{selected.partyCode}</div>
-                <h3 className="text-base font-bold text-slate-900">{selected.name}</h3>
+              <div className="border-b border-slate-200 pb-3 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-mono text-indigo-600">{selected.partyCode}</div>
+                    <h3 className="text-base font-bold text-slate-900">{selected.name}</h3>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(selected)}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 shrink-0 cursor-pointer"
+                    >
+                      <Edit3 className="w-3 h-3" /> Edit Info &amp; Roles
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {selected.roles.map((r) => (
+                    <span
+                      key={r}
+                      className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${
+                        PARTY_ROLE_BADGE[r] || 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      }`}
+                    >
+                      {r}
+                    </span>
+                  ))}
+                </div>
                 {selected.gstin && <div className="text-xs font-mono text-slate-600">GSTIN: {selected.gstin}</div>}
                 {selected.email && (
                   <div className="text-xs text-slate-600 flex items-center gap-1.5">
@@ -406,47 +506,64 @@ export function PartiesView({ user }: { user: SessionUser }) {
         </div>
       </div>
 
-      {/* Create Party Modal */}
+      {/* Create / Edit Party Modal */}
       {showCreate && (
         <ErpFormModal
-          title="Onboard Vendor / Customer / Jobworker"
+          title={editingParty ? `Edit Party — ${editingParty.name}` : 'Onboard Vendor / Manufacturer / Party'}
+          badge={editingParty ? editingParty.partyCode : undefined}
           subtitle="Full GST, Email, PIN & Contact info differentiates same-name parties & auto-fetches on POs"
           icon={<Building2 className="w-4 h-4" />}
           maxWidth="2xl"
-          onClose={() => setShowCreate(false)}
-          onSubmit={handleCreateParty}
-          submitLabel="Onboard Party"
-          footerNote="Details auto-populate across Purchase Orders, GRN & Dispatch Challans"
+          error={modalError || null}
+          onClose={() => {
+            setShowCreate(false);
+            setEditingParty(null);
+          }}
+          onSubmit={handleSaveParty}
+          submitLabel={editingParty ? 'Save Party Updates' : 'Onboard Party'}
+          submitting={submitting}
+          footerNote="Details auto-populate across Purchase Orders, Masters, GRN & Dispatch"
         >
           <ErpFormSection
             step={1}
             title="Business Identity & Party Roles"
-            subtitle="Select one or more roles and assign a unique party code"
+            subtitle="Select one or more roles (e.g. Vendor + Manufacturer together) and assign a party code"
           >
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <ErpField label="Party Name" required className="sm:col-span-2">
                 <ErpInput type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. RELIANCE POLYMERS" />
               </ErpField>
-              <ErpField label="Party Code" hint="Auto if blank">
-                <ErpInput type="text" value={partyCode} onChange={(e) => setPartyCode(e.target.value)} placeholder="RELIANCE-AHD" className="uppercase font-mono" />
+              <ErpField label="Party Code" hint={editingParty ? 'Locked Code' : 'Auto if blank'}>
+                <ErpInput
+                  type="text"
+                  disabled={Boolean(editingParty)}
+                  value={partyCode}
+                  onChange={(e) => setPartyCode(e.target.value)}
+                  placeholder="RELIANCE-AHD"
+                  className="uppercase placeholder:normal-case font-mono"
+                />
               </ErpField>
             </div>
-            <ErpField label="Party Roles" required>
+            <ErpField label="Party Roles" required hint="Multi-select enabled (e.g. VENDOR + MANUFACTURER)">
               <div className="flex flex-wrap gap-2">
-                {['VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER'].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => toggleRole(r)}
-                    className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
-                      roles.includes(r)
-                        ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-600 shadow-xs'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
+                {PARTY_ROLES.map((r) => {
+                  const active = roles.includes(r);
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => toggleRole(r)}
+                      className={`h-9 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                        active
+                          ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      {r}
+                    </button>
+                  );
+                })}
               </div>
             </ErpField>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

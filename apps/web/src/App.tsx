@@ -65,9 +65,9 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   settings: { title: 'Company Profile & PO Settings', subtitle: 'Buyer Bill-To / Ship-To Address, GSTIN & Default PO Terms' },
 };
 
-// Set to false after client demo to re-enable Overview, Store, Production, Dispatch, Helpdesk & Admin
+// Set to false after client demo to re-enable Overview, Production, Dispatch, Helpdesk & Admin
 const DEMO_ONLY_MASTERS_AND_PROCUREMENT = true;
-const DEMO_ENABLED_TABS = new Set<ActiveTab>(['masters', 'parties', 'po']);
+const DEMO_ENABLED_TABS = new Set<ActiveTab>(['masters', 'parties', 'po', 'inventory', 'reports']);
 
 function isTabEnabledForDemo(tab: ActiveTab): boolean {
   return !DEMO_ONLY_MASTERS_AND_PROCUREMENT || DEMO_ENABLED_TABS.has(tab);
@@ -107,6 +107,7 @@ function getLandingTab(user: SessionUser): ActiveTab {
   if (DEMO_ONLY_MASTERS_AND_PROCUREMENT) {
     if (hasModuleAccess(user, 'MASTERS')) return 'masters';
     if (hasModuleAccess(user, 'PROCUREMENT')) return 'po';
+    if (hasModuleAccess(user, 'STORE')) return 'inventory';
     return 'masters';
   }
   if (hasModuleAccess(user, 'OVERVIEW')) return 'dashboard';
@@ -119,10 +120,85 @@ function getLandingTab(user: SessionUser): ActiveTab {
   return 'settings';
 }
 
+const TAB_PATHS: Record<ActiveTab, string> = {
+  dashboard: '/overview',
+  masters: '/master-products',
+  parties: '/vendors-parties',
+  po: '/purchase-orders',
+  inventory: '/inward-outward',
+  reports: '/stock-reports',
+  production: '/production',
+  dispatch: '/dispatch',
+  tickets: '/tickets',
+  profile: '/profile',
+  staff: '/staff',
+  settings: '/company-settings',
+};
+
+const PATH_TO_TAB: Record<string, ActiveTab> = Object.entries(TAB_PATHS).reduce(
+  (acc, [tabKey, path]) => {
+    acc[path] = tabKey as ActiveTab;
+    return acc;
+  },
+  {
+    '/masters': 'masters',
+    '/parties': 'parties',
+    '/po': 'po',
+    '/inventory': 'inventory',
+    '/reports': 'reports',
+  } as Record<string, ActiveTab>
+);
+
+const LAST_TAB_STORAGE_KEY = 'jps_erp_last_tab';
+
+function parseTabFromLocation(): ActiveTab | null {
+  if (typeof window === 'undefined') return null;
+  const rawPath = window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  if (PATH_TO_TAB[rawPath]) return PATH_TO_TAB[rawPath];
+  const hashPath = window.location.hash.replace(/^#/, '').replace(/\/+$/, '').toLowerCase();
+  if (hashPath && PATH_TO_TAB[hashPath]) return PATH_TO_TAB[hashPath];
+  return null;
+}
+
+function getStoredTab(): ActiveTab | null {
+  try {
+    const v = localStorage.getItem(LAST_TAB_STORAGE_KEY);
+    if (v && v in TAB_PATHS) return v as ActiveTab;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function syncBrowserUrl(targetTab: ActiveTab, replace = false) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_TAB_STORAGE_KEY, targetTab);
+  } catch {
+    // ignore storage errors
+  }
+  const targetPath = TAB_PATHS[targetTab] || '/';
+  const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (currentPath === targetPath && !window.location.hash) return;
+  if (replace) {
+    window.history.replaceState({ tab: targetTab }, '', targetPath);
+  } else {
+    window.history.pushState({ tab: targetTab }, '', targetPath);
+  }
+}
+
+function resolveInitialTab(user: SessionUser): ActiveTab {
+  const fromUrl = parseTabFromLocation();
+  if (fromUrl && isTabAllowed(fromUrl, user)) return fromUrl;
+  const fromStorage = getStoredTab();
+  if (fromStorage && isTabAllowed(fromStorage, user)) return fromStorage;
+  return getLandingTab(user);
+}
+
 export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [booting, setBooting] = useState(true);
-  const [tab, setTab] = useState<ActiveTab>('dashboard');
+  const [tab, setTab] = useState<ActiveTab>(() => parseTabFromLocation() || getStoredTab() || 'masters');
   const [catShortcut, setCatShortcut] = useState<string | undefined>(undefined);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -137,19 +213,56 @@ export function App() {
     apiFetch<SessionUser>('/api/v1/auth/me')
       .then((u) => {
         setUser(u);
-        setTab(getLandingTab(u));
+        const initial = resolveInitialTab(u);
+        setTab(initial);
+        syncBrowserUrl(initial, true);
       })
       .catch(() => setStoredToken(null))
       .finally(() => setBooting(false));
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    const onPopState = () => {
+      const fromUrl = parseTabFromLocation();
+      const target = fromUrl && isTabAllowed(fromUrl, user) ? fromUrl : getLandingTab(user);
+      setTab(target);
+      try {
+        localStorage.setItem(LAST_TAB_STORAGE_KEY, target);
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      document.title = 'JPS Cloud ERP';
+      return;
+    }
+    const active = isTabAllowed(tab, user) ? tab : getLandingTab(user);
+    document.title = `${TAB_TITLES[active].title} — JPS Cloud ERP`;
+  }, [user, tab]);
+
   function handleLoginSuccess(u: SessionUser) {
     setUser(u);
-    setTab(getLandingTab(u));
+    const initial = resolveInitialTab(u);
+    setTab(initial);
+    syncBrowserUrl(initial, true);
   }
 
   function logout() {
     setStoredToken(null);
+    try {
+      localStorage.removeItem(LAST_TAB_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/');
+    }
     setUser(null);
   }
 
@@ -157,6 +270,7 @@ export function App() {
     if (user && !isTabAllowed(nextTab, user)) return;
     if (categoryCode !== undefined) setCatShortcut(categoryCode);
     setTab(nextTab);
+    syncBrowserUrl(nextTab, false);
     setAlertRefreshKey((k) => k + 1);
     setMobileMenuOpen(false);
   }
@@ -588,9 +702,9 @@ export function App() {
                 <span className="inline-block px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-700">
                   Client Demo Mode
                 </span>
-                <h2 className="text-base font-bold text-slate-900">Master Data &amp; Procurement Demo</h2>
+                <h2 className="text-base font-bold text-slate-900">Master Data, Procurement &amp; Store Demo</h2>
                 <p className="text-xs text-slate-500">
-                  Other modules are marked Coming Soon for this demo. Sign in with Owner / Admin (`OWN001`) or Accounts (`MGR002`) to view Master Data &amp; Purchase Orders.
+                  Other modules are marked Coming Soon for this demo. Sign in with Owner / Admin (`OWN001`), Accounts (`MGR002`), or Store (`MGR001`) to view active modules.
                 </p>
               </div>
             )}

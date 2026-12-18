@@ -12,6 +12,10 @@ import {
   Search,
   Trash2,
   Send,
+  Share2,
+  Download,
+  Copy,
+  Check,
   Printer,
   PackageCheck,
   Edit3,
@@ -23,8 +27,11 @@ import {
   Mail,
   MapPin,
   User,
+  MessageCircle,
+  ExternalLink,
+  Smartphone,
 } from 'lucide-react';
-import { apiFetch, type SessionUser } from '../lib/api';
+import { apiFetch, apiFetchBlob, type SessionUser } from '../lib/api';
 import { formatBuyerAddress, type CompanyProfile } from './CompanySettingsView';
 import { UserAvatar } from './erp/UserAvatar';
 import {
@@ -74,6 +81,23 @@ interface PoReceiptRow {
   remark: string | null;
   poItem?: { sNo: number; descriptionOverride: string | null; item: { displayName: string } };
   stockUnit?: { rollNo: string } | null;
+}
+
+interface GrnLineInput {
+  poItemId: string;
+  sNo: number;
+  label: string;
+  masterName: string;
+  uom: string;
+  orderedQty: number;
+  alreadyRecdQty: number;
+  pendingQty: number;
+  selected: boolean;
+  qtyReceived: string;
+  grossKg: string;
+  coreKg: string;
+  rollNo: string;
+  remark: string;
 }
 
 interface PurchaseOrderRow {
@@ -289,6 +313,7 @@ export function PurchaseOrdersView({
   // Modals
   const [printPo, setPrintPo] = useState<PurchaseOrderRow | null>(null);
   const [amendPo, setAmendPo] = useState<PurchaseOrderRow | null>(null);
+  const [amendError, setAmendError] = useState('');
   const [amendNote, setAmendNote] = useState('');
   const [amendDeliveryDate, setAmendDeliveryDate] = useState('');
   const [amendPaymentTerms, setAmendPaymentTerms] = useState('');
@@ -298,13 +323,25 @@ export function PurchaseOrdersView({
   const [amendLines, setAmendLines] = useState<EditablePoLine[]>([]);
 
   const [receivePo, setReceivePo] = useState<PurchaseOrderRow | null>(null);
-  const [grnPoItemId, setGrnPoItemId] = useState('');
+  const [grnError, setGrnError] = useState('');
   const [grnInvoice, setGrnInvoice] = useState('');
-  const [grnQty, setGrnQty] = useState('');
-  const [grnGross, setGrnGross] = useState('');
-  const [grnCore, setGrnCore] = useState('0');
-  const [grnRollNo, setGrnRollNo] = useState('');
+  const [grnDate, setGrnDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [grnRemark, setGrnRemark] = useState('');
+  const [grnLines, setGrnLines] = useState<GrnLineInput[]>([]);
+
+  // Release / Email / WhatsApp Share Modal State
+  const [sharePo, setSharePo] = useState<PurchaseOrderRow | null>(null);
+  const [mailStatus, setMailStatus] = useState<{ smtpConfigured: boolean; fromAddress: string | null } | null>(null);
+  const [shareError, setShareError] = useState('');
+  const [shareSuccess, setShareSuccess] = useState('');
+  const [shareEmailTo, setShareEmailTo] = useState('');
+  const [shareEmailCc, setShareEmailCc] = useState('');
+  const [shareEmailSubject, setShareEmailSubject] = useState('');
+  const [shareEmailMsg, setShareEmailMsg] = useState('');
+  const [shareWhatsappPhone, setShareWhatsappPhone] = useState('');
+  const [waDownloadPdf, setWaDownloadPdf] = useState(true);
+  const [shareBusy, setShareBusy] = useState<'release' | 'email' | 'whatsapp' | 'pdf' | 'native' | 'mailto' | 'gmail' | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   // Create Form State
   const [concernedDept, setConcernedDept] = useState<DepartmentCode>(user.departmentCode);
@@ -400,6 +437,9 @@ export function PurchaseOrdersView({
       setFreightTerms((prev) => prev || cp.defaultFreightTerms || '');
       setDeliveryAddress((prev) => prev || cp.shipToAddress || formatBuyerAddress(cp));
       setTermsAndConditions((prev) => prev || cp.defaultPoTerms || '');
+      apiFetch<{ smtpConfigured: boolean; fromAddress: string | null }>('/api/v1/purchase-orders/mail-status')
+        .then(setMailStatus)
+        .catch(() => {});
     } catch {
       // handled on submit
     }
@@ -537,6 +577,7 @@ export function PurchaseOrdersView({
 
   function openAmendModal(po: PurchaseOrderRow) {
     setAmendPo(po);
+    setAmendError('');
     setAmendNote(po.amendmentNote || '');
     setAmendDeliveryDate(po.expectedDeliveryDate ? po.expectedDeliveryDate.slice(0, 10) : '');
     setAmendPaymentTerms(po.paymentTerms || '');
@@ -563,6 +604,8 @@ export function PurchaseOrdersView({
     e.preventDefault();
     if (!amendPo) return;
     setBanner(null);
+    setAmendError('');
+    setSubmitting(true);
     try {
       const res = await apiFetch<{ purchaseOrder: PurchaseOrderRow }>(`/api/v1/purchase-orders/${amendPo.id}/approve`, {
         method: 'POST',
@@ -578,7 +621,12 @@ export function PurchaseOrdersView({
             descriptionOverride: l.descriptionOverride,
             hsnCode: l.hsnCode,
             pricingMode: l.pricingMode,
-            unitPrice: l.pricingMode === 'BLANK' ? null : l.unitPrice ? Number(l.unitPrice) : null,
+            unitPrice:
+              l.pricingMode === 'BLANK'
+                ? null
+                : l.unitPrice.trim() !== ''
+                  ? Number(l.unitPrice)
+                  : null,
             gstRate: Number(l.gstRate) || 0,
             orderedQty: Number(l.orderedQty),
             uom: l.uom,
@@ -593,66 +641,454 @@ export function PurchaseOrdersView({
       setAmendPo(null);
       await loadOrders();
     } catch (err) {
-      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Approve failed' });
+      setAmendError(err instanceof Error ? err.message : 'Approve failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  async function handleSendPo(po: PurchaseOrderRow) {
-    setBanner(null);
+  function formatWhatsAppDigits(raw?: string | null): string {
+    const digits = (raw || '').replace(/\D+/g, '');
+    if (!digits) return '';
+    if (digits.length === 10 && /^[6-9]/.test(digits)) return `91${digits}`;
+    if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
+    return digits;
+  }
+
+  function buildPoShareSummary(po: PurchaseOrderRow): string {
+    const showMoney = user.effectiveCanViewRates;
+    const buyerName = companyProfile?.legalName || 'JPS Packaging Pvt. Ltd.';
+    const totals = computePoTotals(po.items, po.freightCharges);
+    const poDateStr = po.poDate.slice(0, 10).split('-').reverse().join('-');
+    const dueStr = po.expectedDeliveryDate
+      ? po.expectedDeliveryDate.slice(0, 10).split('-').reverse().join('-')
+      : 'As Scheduled';
+
+    const itemLines = po.items.map((it) => {
+      const desc = it.descriptionOverride || it.item.displayName;
+      const qty = `${Number(it.orderedQty)} ${it.uom}`;
+      const ratePart =
+        showMoney && it.pricingMode !== 'BLANK' && it.unitPrice != null
+          ? ` @ Rs. ${formatInr(Number(it.unitPrice))}`
+          : '';
+      return `${it.sNo}. ${desc} — *${qty}*${ratePart}`;
+    });
+
+    return [
+      `*PURCHASE ORDER: ${po.poNumber}*`,
+      `From: ${buyerName}`,
+      `To: ${po.supplier.name} (${po.supplier.partyCode})`,
+      `Date: ${poDateStr} | Delivery Due: ${dueStr}`,
+      '',
+      '*Items:*',
+      ...itemLines,
+      '',
+      showMoney && totals.grandTotal > 0
+        ? `*Grand Total (incl. GST):* Rs. ${formatInr(totals.grandTotal)}${totals.hasOpenRate ? ' *' : ''}`
+        : null,
+      `Payment Terms: ${po.paymentTerms || 'As per agreement'}`,
+      `Freight Terms: ${po.freightTerms || 'As per agreement'}`,
+      '',
+      `Kindly confirm receipt & dispatch schedule. Mention PO *${po.poNumber}* on Invoice/E-Way Bill.`,
+      po.queryContactName
+        ? `Query: ${po.queryContactName}${po.queryContactPhone ? ` (${po.queryContactPhone})` : ''}`
+        : null,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n');
+  }
+
+  async function downloadPoPdfBlob(po: PurchaseOrderRow) {
+    const { blob, filename } = await apiFetchBlob(`/api/v1/purchase-orders/${po.id}/pdf`);
+    const resolvedName = filename || `PO-${po.poNumber.replace(/[^A-Za-z0-9_-]+/g, '-')}.pdf`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = resolvedName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { blob, filename: resolvedName };
+  }
+
+  function openShareModal(po: PurchaseOrderRow) {
+    const buyerName = companyProfile?.legalName || 'JPS Packaging Pvt. Ltd.';
+    const defaultEmail =
+      po.supplierEmail ||
+      po.supplier.email ||
+      po.supplier.contacts?.find((c) => c.email)?.email ||
+      '';
+    const defaultPhone = po.supplierPhone || po.supplier.contacts?.[0]?.phone || '';
+    setSharePo(po);
+    setShareError('');
+    setShareSuccess('');
+    setCopiedSummary(false);
+    setShareBusy(null);
+    setShareEmailTo(defaultEmail);
+    setShareEmailCc('');
+    setShareEmailSubject(`Purchase Order ${po.poNumber} from ${buyerName}`);
+    setShareEmailMsg(
+      `Please find attached official Purchase Order ${po.poNumber} for ${po.items.length} item${po.items.length > 1 ? 's' : ''}. Kindly confirm acceptance and delivery schedule.`
+    );
+    setShareWhatsappPhone(defaultPhone);
+    if (!mailStatus) {
+      apiFetch<{ smtpConfigured: boolean; fromAddress: string | null }>('/api/v1/purchase-orders/mail-status')
+        .then(setMailStatus)
+        .catch(() => {});
+    }
+  }
+
+  async function ensurePoReleased(po: PurchaseOrderRow): Promise<PurchaseOrderRow> {
+    if (po.status !== 'APPROVED_TO_SEND') return po;
+    const res = await apiFetch<{ purchaseOrder: PurchaseOrderRow }>(`/api/v1/purchase-orders/${po.id}/send`, {
+      method: 'POST',
+    });
+    const merged: PurchaseOrderRow = {
+      ...po,
+      ...res.purchaseOrder,
+      receipts: po.receipts,
+    };
+    setSharePo(merged);
+    setBanner({
+      type: 'ok',
+      text: `PO ${merged.poNumber} released to ${merged.supplier.name}!`,
+    });
+    await loadOrders();
+    return merged;
+  }
+
+  async function handleReleaseOnly() {
+    if (!sharePo) return;
+    setShareError('');
+    setShareSuccess('');
+    setShareBusy('release');
     try {
-      const res = await apiFetch<{ purchaseOrder: PurchaseOrderRow }>(`/api/v1/purchase-orders/${po.id}/send`, {
+      const updated = await ensurePoReleased(sharePo);
+      setShareSuccess(`PO ${updated.poNumber} is now RELEASED. Store GRN is unlocked & ready to share.`);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Release PO failed');
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleSendEmailDirect(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!sharePo) return;
+    setShareError('');
+    setShareSuccess('');
+
+    const to = shareEmailTo.trim();
+    if (!to) {
+      setShareError('Please enter Vendor Recipient Email.');
+      return;
+    }
+    const cc = shareEmailCc
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    setShareBusy('email');
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        messageId: string;
+        accepted: string[];
+        purchaseOrder: PurchaseOrderRow;
+      }>(`/api/v1/purchase-orders/${sharePo.id}/email`, {
         method: 'POST',
+        body: JSON.stringify({
+          to,
+          cc: cc.length > 0 ? cc : undefined,
+          subject: shareEmailSubject.trim() || undefined,
+          message: shareEmailMsg.trim() || undefined,
+          autoRelease: sharePo.status === 'APPROVED_TO_SEND',
+        }),
       });
+      const merged: PurchaseOrderRow = {
+        ...sharePo,
+        ...res.purchaseOrder,
+        receipts: sharePo.receipts,
+      };
+      setSharePo(merged);
+      setShareSuccess(`Official PO PDF emailed to ${to}${cc.length ? ` (CC: ${cc.join(', ')})` : ''}!`);
       setBanner({
         type: 'ok',
-        text: `PO ${res.purchaseOrder.poNumber} sent & RELEASED to ${po.supplier.name}!`,
+        text: `PO ${merged.poNumber} emailed to ${to} with PDF attached!`,
       });
       await loadOrders();
     } catch (err) {
-      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Send PO failed' });
+      setShareError(err instanceof Error ? err.message : 'Failed to send email');
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleDownloadPoPdf(po: PurchaseOrderRow) {
+    setShareError('');
+    setShareBusy('pdf');
+    try {
+      const { filename } = await downloadPoPdfBlob(po);
+      setShareSuccess(`Downloaded ${filename}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PDF download failed';
+      if (sharePo) setShareError(msg);
+      else setBanner({ type: 'err', text: msg });
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleShareWhatsApp() {
+    if (!sharePo) return;
+    setShareError('');
+    setShareSuccess('');
+    setShareBusy('whatsapp');
+    try {
+      const activePo = sharePo.status === 'APPROVED_TO_SEND' ? await ensurePoReleased(sharePo) : sharePo;
+      if (waDownloadPdf) {
+        await downloadPoPdfBlob(activePo);
+      }
+      const text = buildPoShareSummary(activePo);
+      const digits = formatWhatsAppDigits(shareWhatsappPhone);
+      const waUrl = digits
+        ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+        : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      setShareSuccess(
+        waDownloadPdf
+          ? 'WhatsApp opened & PO PDF downloaded — drop/attach the downloaded PDF directly in the chat!'
+          : 'WhatsApp chat opened with formatted PO details!'
+      );
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'WhatsApp share failed');
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleNativeShare() {
+    if (!sharePo) return;
+    setShareError('');
+    setShareSuccess('');
+    setShareBusy('native');
+    try {
+      const activePo = sharePo.status === 'APPROVED_TO_SEND' ? await ensurePoReleased(sharePo) : sharePo;
+      const { blob, filename } = await downloadPoPdfBlob(activePo);
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const text = buildPoShareSummary(activePo).replace(/\*/g, '');
+      const nav = navigator as Navigator & {
+        canShare?: (data: ShareData) => boolean;
+      };
+      if (typeof nav.share === 'function') {
+        if (nav.canShare?.({ files: [file] })) {
+          await nav.share({
+            title: `Purchase Order ${activePo.poNumber}`,
+            text,
+            files: [file],
+          });
+          setShareSuccess(`Shared ${filename} cleanly via device share sheet!`);
+          return;
+        }
+        await nav.share({ title: `Purchase Order ${activePo.poNumber}`, text });
+        setShareSuccess(`Shared PO summary (${filename} also downloaded for attachment).`);
+        return;
+      }
+      setShareSuccess(`${filename} downloaded — your browser does not support native file share; attach it in WhatsApp or Mail.`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setShareError(err instanceof Error ? err.message : 'Native share failed');
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleExternalMailCompose(mode: 'mailto' | 'gmail') {
+    if (!sharePo) return;
+    setShareError('');
+    setShareSuccess('');
+    setShareBusy(mode);
+    try {
+      const activePo = sharePo.status === 'APPROVED_TO_SEND' ? await ensurePoReleased(sharePo) : sharePo;
+      const { filename } = await downloadPoPdfBlob(activePo);
+      const plainSummary = `${shareEmailMsg.trim()}\n\n${buildPoShareSummary(activePo).replace(/\*/g, '')}`;
+      const to = shareEmailTo.trim();
+      const cc = shareEmailCc
+        .split(/[,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(',');
+      if (mode === 'gmail') {
+        const gmailUrl = new URL('https://mail.google.com/mail/');
+        gmailUrl.searchParams.set('view', 'cm');
+        gmailUrl.searchParams.set('fs', '1');
+        if (to) gmailUrl.searchParams.set('to', to);
+        if (cc) gmailUrl.searchParams.set('cc', cc);
+        gmailUrl.searchParams.set('su', shareEmailSubject.trim() || `Purchase Order ${activePo.poNumber}`);
+        gmailUrl.searchParams.set('body', plainSummary);
+        window.open(gmailUrl.toString(), '_blank', 'noopener,noreferrer');
+      } else {
+        const mailtoUrl = `mailto:${encodeURIComponent(to)}?${[
+          cc ? `cc=${encodeURIComponent(cc)}` : null,
+          `subject=${encodeURIComponent(shareEmailSubject.trim() || `Purchase Order ${activePo.poNumber}`)}`,
+          `body=${encodeURIComponent(plainSummary)}`,
+        ]
+          .filter(Boolean)
+          .join('&')}`;
+        window.location.href = mailtoUrl;
+      }
+      setShareSuccess(`Mail compose opened & ${filename} downloaded — simply attach ${filename} before clicking Send.`);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Unable to open mail app');
+    } finally {
+      setShareBusy(null);
+    }
+  }
+
+  async function handleCopySummary() {
+    if (!sharePo) return;
+    const text = buildPoShareSummary(sharePo);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      setShareError('Clipboard permission blocked.');
     }
   }
 
   function openReceiveModal(po: PurchaseOrderRow) {
+    const hasPending = po.items.some((i) => Number(i.pendingQty) > 0.0001);
     setReceivePo(po);
-    const firstPending = po.items.find((i) => Number(i.pendingQty) > 0) ?? po.items[0];
-    setGrnPoItemId(firstPending?.id || '');
-    setGrnQty(firstPending ? String(firstPending.pendingQty) : '');
+    setGrnError('');
     setGrnInvoice('');
-    setGrnGross('');
-    setGrnCore('0');
-    setGrnRollNo('');
+    setGrnDate(new Date().toISOString().slice(0, 10));
     setGrnRemark('');
+    setGrnLines(
+      po.items.map((it, idx) => {
+        const ord = Number(it.orderedQty);
+        const recd = Number(it.receivedQty);
+        const pend = Number(it.pendingQty);
+        const shouldSelect = hasPending ? pend > 0.0001 : idx === 0;
+        return {
+          poItemId: it.id,
+          sNo: it.sNo,
+          label: it.descriptionOverride || it.item.displayName,
+          masterName: it.item.displayName,
+          uom: it.uom,
+          orderedQty: ord,
+          alreadyRecdQty: recd,
+          pendingQty: pend,
+          selected: shouldSelect,
+          qtyReceived: pend > 0.0001 ? String(pend) : '',
+          grossKg: '',
+          coreKg: '0',
+          rollNo: '',
+          remark: '',
+        };
+      })
+    );
+  }
+
+  function updateGrnLine(idx: number, patch: Partial<GrnLineInput>) {
+    setGrnLines((prev) =>
+      prev.map((row, rIdx) => {
+        if (rIdx !== idx) return row;
+        const nextRow = { ...row, ...patch };
+        if (patch.selected === true && !nextRow.qtyReceived && nextRow.pendingQty > 0.0001) {
+          nextRow.qtyReceived = String(nextRow.pendingQty);
+        }
+        return nextRow;
+      })
+    );
+  }
+
+  function toggleAllPendingGrn(selectPending: boolean) {
+    setGrnLines((prev) =>
+      prev.map((row) => {
+        const nextSelected = selectPending ? row.pendingQty > 0.0001 : false;
+        return {
+          ...row,
+          selected: nextSelected,
+          qtyReceived: nextSelected && !row.qtyReceived && row.pendingQty > 0.0001 ? String(row.pendingQty) : row.qtyReceived,
+        };
+      })
+    );
   }
 
   async function handleReceiveGrn(e: React.FormEvent) {
     e.preventDefault();
     if (!receivePo) return;
     setBanner(null);
+    setGrnError('');
+
+    if (!grnInvoice.trim()) {
+      setGrnError('Please enter Invoice / Challan detail.');
+      return;
+    }
+
+    const chosen = grnLines.filter((l) => l.selected);
+    if (chosen.length === 0) {
+      setGrnError('Select at least one PO line item to receive.');
+      return;
+    }
+
+    for (const l of chosen) {
+      const qty = Number(l.qtyReceived);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setGrnError(`Item #${l.sNo} (${l.label}): Qty Recd must be greater than 0.`);
+        return;
+      }
+      const gross = Number(l.grossKg);
+      if (l.grossKg.trim() === '' || !Number.isFinite(gross) || gross <= 0) {
+        setGrnError(`Item #${l.sNo} (${l.label}): Please enter Gross Kg (> 0).`);
+        return;
+      }
+      const core = l.coreKg.trim() === '' ? 0 : Number(l.coreKg);
+      if (!Number.isFinite(core) || core < 0) {
+        setGrnError(`Item #${l.sNo} (${l.label}): Core / Tare Kg cannot be negative.`);
+        return;
+      }
+      if (gross <= core) {
+        setGrnError(`Item #${l.sNo} (${l.label}): Gross Kg (${gross} kg) must exceed Core Kg (${core} kg).`);
+        return;
+      }
+    }
+
+    setSubmitting(true);
     try {
-      const res = await apiFetch<{ purchaseOrder: PurchaseOrderRow; stockUnit: { rollNo: string } }>(
-        `/api/v1/purchase-orders/${receivePo.id}/receive`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            poItemId: grnPoItemId,
-            invoiceDetail: grnInvoice,
-            qtyReceived: Number(grnQty),
-            grossKg: Number(grnGross),
-            coreKg: Number(grnCore) || 0,
-            rollNo: grnRollNo,
-            remark: grnRemark,
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        purchaseOrder: PurchaseOrderRow;
+        stockUnits?: Array<{ rollNo: string }>;
+        stockUnit?: { rollNo: string };
+      }>(`/api/v1/purchase-orders/${receivePo.id}/receive`, {
+        method: 'POST',
+        body: JSON.stringify({
+          receivedDate: grnDate || undefined,
+          invoiceDetail: grnInvoice.trim(),
+          remark: grnRemark.trim() || undefined,
+          items: chosen.map((l) => ({
+            poItemId: l.poItemId,
+            qtyReceived: Number(l.qtyReceived),
+            grossKg: Number(l.grossKg),
+            coreKg: l.coreKg.trim() === '' ? 0 : Number(l.coreKg),
+            rollNo: l.rollNo.trim() || undefined,
+            remark: l.remark.trim() || undefined,
+          })),
+        }),
+      });
+      const lots = res.stockUnits?.map((u) => u.rollNo) || (res.stockUnit ? [res.stockUnit.rollNo] : []);
       setBanner({
         type: 'ok',
-        text: `Material Received against ${res.purchaseOrder.poNumber}! Store Lot: ${res.stockUnit.rollNo}`,
+        text: `GRN saved for ${res.purchaseOrder.poNumber} (${chosen.length} item${chosen.length > 1 ? 's' : ''})! Store Lot${lots.length > 1 ? 's' : ''}: ${lots.join(', ')}`,
       });
       setReceivePo(null);
       await loadOrders();
     } catch (err) {
-      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Receive GRN failed' });
+      setGrnError(err instanceof Error ? err.message : 'Receive GRN failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -770,18 +1206,18 @@ export function PurchaseOrdersView({
             </div>
           }
         >
-          <table className="w-full table-fixed text-left border-collapse text-xs">
+          <table className="w-full min-w-[960px] table-fixed text-left border-collapse text-xs">
             <thead className={ERP_STICKY_THEAD_CLS}>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
-                <th className="w-[116px] py-2 px-2 font-semibold truncate">PO &amp; Date</th>
+                <th className="w-[148px] py-2 px-2 font-semibold truncate">PO &amp; Date</th>
                 <th className="py-2 px-2 font-semibold truncate">Supplier &amp; Dept</th>
                 <th className="py-2 px-2 font-semibold truncate">Line Items</th>
-                <th className="w-[104px] py-2 px-2 font-semibold text-right truncate">Qty / GRNs</th>
+                <th className="w-[128px] py-2 px-2 pr-3 font-semibold text-right truncate">Qty / GRNs</th>
                 {user.effectiveCanViewRates && (
-                  <th className="w-[108px] py-2 px-2 font-semibold text-right truncate">Grand Total</th>
+                  <th className="w-[114px] py-2 px-2 pl-3 font-semibold text-right truncate">Grand Total</th>
                 )}
-                <th className="w-[112px] py-2 px-2 font-semibold truncate">Status &amp; Owner</th>
-                <th className="w-[216px] py-2 px-2 font-semibold text-right truncate">Actions</th>
+                <th className="w-[124px] py-2 px-2 font-semibold truncate">Status &amp; Owner</th>
+                <th className="w-[186px] py-2 px-2 font-semibold text-right truncate">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -868,20 +1304,24 @@ export function PurchaseOrdersView({
                           )}
                         </td>
 
-                        <td className="py-2 px-2 align-middle text-right font-mono tabular-nums overflow-hidden">
-                          <div className="font-semibold text-slate-800 truncate">{totalOrd} ord</div>
-                          <div className="text-[10px] truncate">
+                        <td className="py-2 px-2 pr-3 align-middle text-right font-mono tabular-nums overflow-hidden border-r border-slate-100">
+                          <div className="flex items-center justify-end gap-1 font-semibold text-slate-800 whitespace-nowrap">
+                            <span>{totalOrd} ord</span>
+                            <span className="px-1 py-0 rounded bg-slate-100 text-[9.5px] font-medium text-slate-500">
+                              {po.receipts.length} GRN
+                            </span>
+                          </div>
+                          <div className="text-[10px] whitespace-nowrap mt-0.5">
                             {totalPend > 0 ? (
                               <span className="text-amber-700 font-semibold">{totalPend} pend</span>
                             ) : (
                               <span className="text-emerald-700 font-semibold">All Recd</span>
                             )}
-                            <span className="text-slate-400"> · {po.receipts.length} GRN</span>
                           </div>
                         </td>
 
                         {user.effectiveCanViewRates && (
-                          <td className="py-2 px-2 align-middle text-right font-mono font-bold text-slate-900 tabular-nums overflow-hidden">
+                          <td className="py-2 px-2 pl-3 align-middle text-right font-mono font-bold text-slate-900 tabular-nums overflow-hidden">
                             <div className="truncate">
                               {totals.grandTotal > 0 ? `₹${formatInr(totals.grandTotal)}` : '—'}
                             </div>
@@ -931,10 +1371,21 @@ export function PurchaseOrdersView({
 
                             {canSend && po.status === 'APPROVED_TO_SEND' && (
                               <button
-                                onClick={() => handleSendPo(po)}
+                                onClick={() => openShareModal(po)}
+                                title="Release PO & Send via Email / WhatsApp"
                                 className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
                               >
                                 <Send className="w-3 h-3" /> Send PO
+                              </button>
+                            )}
+
+                            {canSend && (po.status === 'RELEASED' || po.status === 'PARTIAL_RECEIVED' || po.status === 'COMPLETED') && (
+                              <button
+                                onClick={() => openShareModal(po)}
+                                title="Share PO via Email / WhatsApp / PDF"
+                                className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-700 text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <Share2 className="w-3 h-3" /> Share
                               </button>
                             )}
 
@@ -1016,7 +1467,12 @@ export function PurchaseOrdersView({
                                         <tr key={it.id} className="hover:bg-slate-50/80">
                                           <td className="py-1.5 px-3 font-mono">{it.sNo}</td>
                                           <td className="py-1.5 px-3 font-medium text-slate-800">
-                                            {it.descriptionOverride || it.item.displayName}
+                                            <div>{it.descriptionOverride || it.item.displayName}</div>
+                                            {it.descriptionOverride && it.descriptionOverride !== it.item.displayName && (
+                                              <div className="text-[10px] text-slate-500 font-normal mt-0.5">
+                                                Master Stock SKU: <span className="font-mono text-indigo-700">{it.item.displayName}</span>
+                                              </div>
+                                            )}
                                           </td>
                                           <td className="py-1.5 px-3 font-mono text-slate-500">{it.hsnCode || '—'}</td>
                                           <td className="py-1.5 px-3 text-right font-mono">
@@ -1063,6 +1519,7 @@ export function PurchaseOrdersView({
                                   <span className="font-semibold">GRNs Received ({po.receipts.length}):</span>
                                   {po.receipts.map((rec) => (
                                     <span key={rec.id} className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px]">
+                                      {rec.poItem ? `#${rec.poItem.sNo} ` : ''}
                                       {rec.invoiceDetail} • Qty {Number(rec.qtyReceived)} {rec.stockUnit?.rollNo ? `(${rec.stockUnit.rollNo})` : ''}
                                     </span>
                                   ))}
@@ -1717,10 +2174,12 @@ export function PurchaseOrdersView({
           subtitle={`Supplier: ${amendPo.supplier.name}`}
           icon={<Edit3 className="w-4 h-4" />}
           maxWidth="4xl"
+          error={amendError || null}
           onClose={() => setAmendPo(null)}
           onSubmit={handleApproveOrAmend}
           submitLabel="Confirm OK / Amend (Enable Send PO)"
           submitColor="emerald"
+          submitting={submitting}
           footerNote="Approved PO moves to Send stage for Purchase dispatch"
         >
           <ErpFormSection
@@ -1756,98 +2215,149 @@ export function PurchaseOrdersView({
           >
             <div className="space-y-2.5">
               {amendLines.map((al, idx) => (
-                <div key={idx} className="p-3.5 rounded-xl bg-white border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-xs">
-                  <div className="sm:col-span-3 font-semibold text-slate-800">
-                    {al.descriptionOverride || items.find((i) => i.id === al.itemId)?.displayName || 'Item'}
+                <div key={idx} className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                    <span className="font-bold text-slate-900">
+                      #{idx + 1}{' '}
+                      {al.descriptionOverride || items.find((i) => i.id === al.itemId)?.displayName || 'Item'}
+                    </span>
+                    {al.unitPrice.trim() !== '' && al.pricingMode !== 'BLANK' && (
+                      <span className="font-mono text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        Line Total (incl. GST): ₹
+                        {formatInr(
+                          (Number(al.unitPrice) || 0) *
+                            (Number(al.orderedQty) || 0) *
+                            (1 + (Number(al.gstRate) || 0) / 100)
+                        )}
+                      </span>
+                    )}
                   </div>
-                  <div className="sm:col-span-1">
-                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">HSN</span>
-                    <ErpInput
-                      type="text"
-                      value={al.hsnCode}
-                      onChange={(e) => {
-                        const next = [...amendLines];
-                        next[idx].hsnCode = e.target.value;
-                        setAmendLines(next);
-                      }}
-                      className="!h-9 !text-xs font-mono"
-                    />
-                  </div>
-                  <div className="sm:col-span-4">
-                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Unit Price</span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <ErpSelect
-                        value={al.pricingMode}
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-2">
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">HSN</span>
+                      <ErpInput
+                        type="text"
+                        value={al.hsnCode}
                         onChange={(e) => {
                           const next = [...amendLines];
-                          next[idx].pricingMode = e.target.value as PricingMode;
-                          if (next[idx].pricingMode === 'BLANK') next[idx].unitPrice = '';
+                          next[idx].hsnCode = e.target.value;
+                          setAmendLines(next);
+                        }}
+                        className="!h-9 !text-xs font-mono"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-4">
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span className="text-[11px] font-semibold text-slate-500">Unit Price</span>
+                        <span className="text-[10px] text-slate-400 truncate max-w-[175px]">
+                          {al.pricingMode === 'LAST_PURCHASE'
+                            ? 'DB auto (use JPS Decided to edit)'
+                            : al.pricingMode === 'JPS_DECIDED'
+                              ? 'Enter rate'
+                              : ''}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <ErpSelect
+                          value={al.pricingMode}
+                          onChange={async (e) => {
+                            const nextMode = e.target.value as PricingMode;
+                            const updated = [...amendLines];
+                            updated[idx] = {
+                              ...updated[idx],
+                              pricingMode: nextMode,
+                              ...(nextMode === 'BLANK' ? { unitPrice: '', priceHint: '' } : {}),
+                            };
+                            setAmendLines(updated);
+                            if (nextMode !== 'BLANK' && amendPo) {
+                              const info = await fetchLineRateHint(updated[idx].itemId, amendPo.supplierId, nextMode);
+                              setAmendLines((curr) =>
+                                curr.map((row, rIdx) => {
+                                  if (rIdx !== idx) return row;
+                                  if (nextMode === 'LAST_PURCHASE') {
+                                    return { ...row, unitPrice: info.price, priceHint: info.hint };
+                                  }
+                                  return {
+                                    ...row,
+                                    unitPrice: row.unitPrice || info.price,
+                                    priceHint: info.hint,
+                                  };
+                                })
+                              );
+                            }
+                          }}
+                          className="!h-9 !text-xs"
+                        >
+                          <option value="LAST_PURCHASE">Last Purchase</option>
+                          <option value="JPS_DECIDED">JPS Decided</option>
+                          <option value="BLANK">Blank</option>
+                        </ErpSelect>
+                        <ErpInput
+                          type="number"
+                          step="0.01"
+                          disabled={al.pricingMode === 'BLANK' || al.pricingMode === 'LAST_PURCHASE'}
+                          value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
+                          onChange={(e) => {
+                            const next = [...amendLines];
+                            next[idx].unitPrice = e.target.value;
+                            setAmendLines(next);
+                          }}
+                          placeholder={
+                            al.pricingMode === 'BLANK'
+                              ? ''
+                              : al.pricingMode === 'LAST_PURCHASE'
+                                ? 'No prior rate'
+                                : 'Enter rate'
+                          }
+                          className="!h-9 !text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">GST %</span>
+                      <ErpSelect
+                        value={al.gstRate}
+                        onChange={(e) => {
+                          const next = [...amendLines];
+                          next[idx].gstRate = e.target.value;
                           setAmendLines(next);
                         }}
                         className="!h-9 !text-xs"
                       >
-                        <option value="LAST_PURCHASE">Last Purchase</option>
-                        <option value="JPS_DECIDED">JPS Decided</option>
-                        <option value="BLANK">Blank</option>
+                        {['0', '5', '12', '18', '28'].map((g) => (
+                          <option key={g} value={g}>{g}%</option>
+                        ))}
                       </ErpSelect>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Qty ({al.uom})</span>
                       <ErpInput
                         type="number"
-                        step="0.01"
-                        disabled={al.pricingMode === 'BLANK'}
-                        value={al.pricingMode === 'BLANK' ? '' : al.unitPrice}
+                        step="0.001"
+                        required
+                        value={al.orderedQty}
                         onChange={(e) => {
                           const next = [...amendLines];
-                          next[idx].unitPrice = e.target.value;
+                          next[idx].orderedQty = e.target.value;
                           setAmendLines(next);
                         }}
-                        placeholder={al.pricingMode === 'BLANK' ? '' : 'Rate'}
+                        className="!h-9 !text-xs font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Tolerance</span>
+                      <ErpInput
+                        type="text"
+                        value={al.tolerance}
+                        onChange={(e) => {
+                          const next = [...amendLines];
+                          next[idx].tolerance = e.target.value;
+                          setAmendLines(next);
+                        }}
+                        placeholder="e.g. ±5%"
                         className="!h-9 !text-xs"
                       />
                     </div>
-                  </div>
-                  <div className="sm:col-span-1">
-                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">GST%</span>
-                    <ErpSelect
-                      value={al.gstRate}
-                      onChange={(e) => {
-                        const next = [...amendLines];
-                        next[idx].gstRate = e.target.value;
-                        setAmendLines(next);
-                      }}
-                      className="!h-9 !text-xs"
-                    >
-                      {['0', '5', '12', '18', '28'].map((g) => (
-                        <option key={g} value={g}>{g}%</option>
-                      ))}
-                    </ErpSelect>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Qty ({al.uom})</span>
-                    <ErpInput
-                      type="number"
-                      step="0.001"
-                      required
-                      value={al.orderedQty}
-                      onChange={(e) => {
-                        const next = [...amendLines];
-                        next[idx].orderedQty = e.target.value;
-                        setAmendLines(next);
-                      }}
-                      className="!h-9 !text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-1">
-                    <span className="text-[11px] font-semibold text-slate-500 block mb-1">Tol.</span>
-                    <ErpInput
-                      type="text"
-                      value={al.tolerance}
-                      onChange={(e) => {
-                        const next = [...amendLines];
-                        next[idx].tolerance = e.target.value;
-                        setAmendLines(next);
-                      }}
-                      className="!h-9 !text-xs"
-                    />
                   </div>
                 </div>
               ))}
@@ -1865,54 +2375,613 @@ export function PurchaseOrdersView({
         </ErpFormModal>
       )}
 
-      {/* MODAL 2: STORE GRN RECEIVE */}
-      {receivePo && (
-        <ErpFormModal
-          title={`Receive Material (GRN) — ${receivePo.poNumber}`}
-          subtitle="Updates PO Internal Receipt table & adds live Store StockUnit"
-          icon={<PackageCheck className="w-4 h-4" />}
-          maxWidth="lg"
-          onClose={() => setReceivePo(null)}
-          onSubmit={handleReceiveGrn}
-          submitLabel="Save GRN & Update Stock"
-          submitColor="emerald"
-          footerNote="Auto-logs Inward entry into Stock Ledger"
-        >
-          <ErpFormSection step={1} title="Select PO Line & Receipt Details">
-            <ErpField label="PO Line Item" required>
-              <ErpSelect required value={grnPoItemId} onChange={(e) => setGrnPoItemId(e.target.value)}>
-                {receivePo.items.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    #{it.sNo} {it.descriptionOverride || it.item.displayName} (Pending: {it.pendingQty} {it.uom})
-                  </option>
-                ))}
-              </ErpSelect>
-            </ErpField>
-            <ErpField label="Invoice / Challan Detail" required>
-              <ErpInput type="text" required value={grnInvoice} onChange={(e) => setGrnInvoice(e.target.value)} placeholder="e.g. INV-8841 / 09-Dec-26" />
-            </ErpField>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <ErpField label="Qty Recd" required>
-                <ErpInput type="number" step="0.001" required value={grnQty} onChange={(e) => setGrnQty(e.target.value)} />
-              </ErpField>
-              <ErpField label="Gross Kg" required>
-                <ErpInput type="number" step="0.001" required value={grnGross} onChange={(e) => setGrnGross(e.target.value)} unit="Kg" />
-              </ErpField>
-              <ErpField label="Core Kg">
-                <ErpInput type="number" step="0.001" value={grnCore} onChange={(e) => setGrnCore(e.target.value)} unit="Kg" />
-              </ErpField>
+      {/* MODAL 2: STORE GRN RECEIVE (BATCH MULTI-ITEM) */}
+      {receivePo && (() => {
+        const selectedLines = grnLines.filter((l) => l.selected);
+        const totalQty = selectedLines.reduce((s, l) => s + (Number(l.qtyReceived) || 0), 0);
+        const totalGross = selectedLines.reduce((s, l) => s + (Number(l.grossKg) || 0), 0);
+        const totalCore = selectedLines.reduce((s, l) => s + (Number(l.coreKg) || 0), 0);
+        const totalNet = Number((totalGross - totalCore).toFixed(3));
+        const pendingCount = grnLines.filter((l) => l.pendingQty > 0.0001).length;
+
+        return (
+          <ErpFormModal
+            title={`Receive Material (GRN) — ${receivePo.poNumber}`}
+            subtitle={`Supplier: ${receivePo.supplier.name} • Enter receipt & weights for multiple PO items together`}
+            badge={`${selectedLines.length} / ${grnLines.length} Items`}
+            icon={<PackageCheck className="w-4 h-4" />}
+            maxWidth="4xl"
+            error={grnError}
+            submitting={submitting}
+            onClose={() => setReceivePo(null)}
+            onSubmit={handleReceiveGrn}
+            submitLabel={selectedLines.length > 1 ? `Save GRN (${selectedLines.length} Items)` : 'Save GRN & Update Stock'}
+            submitColor="emerald"
+            footerNote="All selected items update PO receipts & create live Store StockUnits atomically"
+          >
+            <ErpFormSection step={1} title="Invoice / Challan & Receipt Header">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-5">
+                  <ErpField label="Invoice / Challan Detail" required>
+                    <ErpInput
+                      type="text"
+                      required
+                      value={grnInvoice}
+                      onChange={(e) => setGrnInvoice(e.target.value)}
+                      placeholder="e.g. INV-8841 / 12-Dec-26"
+                    />
+                  </ErpField>
+                </div>
+                <div className="sm:col-span-3">
+                  <ErpField label="Receipt Date">
+                    <ErpInput
+                      type="date"
+                      value={grnDate}
+                      onChange={(e) => setGrnDate(e.target.value)}
+                    />
+                  </ErpField>
+                </div>
+                <div className="sm:col-span-4">
+                  <ErpField label="Common GRN Remark">
+                    <ErpInput
+                      type="text"
+                      value={grnRemark}
+                      onChange={(e) => setGrnRemark(e.target.value)}
+                      placeholder="Optional note (default for items)"
+                    />
+                  </ErpField>
+                </div>
+              </div>
+            </ErpFormSection>
+
+            <ErpFormSection step={2} title="PO Line Items to Receive (Weight & Qty per Item)">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold">
+                    Selected: {selectedLines.length} of {grnLines.length}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono">
+                    Qty: {Number(totalQty.toFixed(3))}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono">
+                    Gross: {Number(totalGross.toFixed(3))} kg
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono">
+                    Core: {Number(totalCore.toFixed(3))} kg
+                  </span>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg font-mono font-bold ${
+                      totalNet > 0
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    Total Net Added: {totalNet > 0 ? `${totalNet} kg` : '0 kg'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {pendingCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleAllPendingGrn(true)}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-700 transition-colors cursor-pointer"
+                    >
+                      Select All Pending ({pendingCount})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => toggleAllPendingGrn(false)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 transition-colors cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {grnLines.map((gl, idx) => {
+                  const g = Number(gl.grossKg) || 0;
+                  const c = Number(gl.coreKg) || 0;
+                  const net = Number((g - c).toFixed(3));
+                  const hasGross = gl.grossKg.trim() !== '';
+                  const invalid = gl.selected && hasGross && net <= 0;
+
+                  return (
+                    <div
+                      key={gl.poItemId}
+                      className={`rounded-xl border p-3 transition-all ${
+                        gl.selected
+                          ? invalid
+                            ? 'border-red-300 bg-red-50/30 shadow-2xs'
+                            : 'border-emerald-300/80 bg-emerald-50/25 shadow-2xs'
+                          : 'border-slate-200 bg-slate-50/60 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={gl.selected}
+                            onChange={(e) => updateGrnLine(idx, { selected: e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 font-mono text-[10px] font-bold">
+                                #{gl.sNo}
+                              </span>
+                              <span className="text-xs font-bold text-slate-900 break-words">
+                                {gl.label}
+                              </span>
+                              {gl.label !== gl.masterName && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200/70 text-[10px] font-medium text-indigo-700">
+                                  Master: {gl.masterName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2 font-mono">
+                              <span>Ord: {gl.orderedQty} {gl.uom}</span>
+                              <span>• Recd: {gl.alreadyRecdQty}</span>
+                              <span className={gl.pendingQty > 0.0001 ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                                • Pend: {gl.pendingQty} {gl.uom}
+                              </span>
+                            </div>
+                          </div>
+                        </label>
+
+                        <div className="shrink-0">
+                          {!gl.selected ? (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-semibold">
+                              {gl.pendingQty <= 0.0001 ? 'Completed' : 'Not Selected'}
+                            </span>
+                          ) : !hasGross ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-semibold">
+                              Enter Gross Kg
+                            </span>
+                          ) : invalid ? (
+                            <span className="px-2 py-0.5 rounded-full bg-red-100 border border-red-200 text-red-700 text-[10px] font-mono font-bold">
+                              Gross ({g}) must exceed Core ({c})
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-mono font-bold">
+                              Net = {net} kg ({g} − {c})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {gl.selected && (
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 mt-3 pt-2.5 border-t border-slate-200/80 items-end">
+                          <div className="sm:col-span-2">
+                            <ErpField label={`Qty (${gl.uom})`} required>
+                              <ErpInput
+                                type="number"
+                                step="0.001"
+                                min="0.001"
+                                required
+                                value={gl.qtyReceived}
+                                onChange={(e) => updateGrnLine(idx, { qtyReceived: e.target.value })}
+                                className="!h-9 !text-xs font-mono"
+                              />
+                            </ErpField>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <ErpField label="Gross Kg" required>
+                              <ErpInput
+                                type="number"
+                                step="0.001"
+                                min="0.001"
+                                required
+                                value={gl.grossKg}
+                                onChange={(e) => updateGrnLine(idx, { grossKg: e.target.value })}
+                                placeholder="Weighed wt"
+                                unit="Kg"
+                                className="!h-9 !text-xs font-mono"
+                              />
+                            </ErpField>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <ErpField label="Core / Tare">
+                              <ErpInput
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                value={gl.coreKg}
+                                onChange={(e) => updateGrnLine(idx, { coreKg: e.target.value })}
+                                unit="Kg"
+                                className="!h-9 !text-xs font-mono"
+                              />
+                            </ErpField>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <ErpField label="Roll / Lot No">
+                              <ErpInput
+                                type="text"
+                                value={gl.rollNo}
+                                onChange={(e) => updateGrnLine(idx, { rollNo: e.target.value })}
+                                placeholder="Auto if blank"
+                                className="!h-9 !text-xs font-mono"
+                              />
+                            </ErpField>
+                          </div>
+                          <div className="col-span-2 sm:col-span-3">
+                            <ErpField label="Item Remark">
+                              <ErpInput
+                                type="text"
+                                value={gl.remark}
+                                onChange={(e) => updateGrnLine(idx, { remark: e.target.value })}
+                                placeholder="Optional line note"
+                                className="!h-9 !text-xs"
+                              />
+                            </ErpField>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </ErpFormSection>
+          </ErpFormModal>
+        );
+      })()}
+
+      {/* MODAL 4: RELEASE, EMAIL & WHATSAPP SHARE PO */}
+      {sharePo && (() => {
+        const shareTotals = computePoTotals(sharePo.items, sharePo.freightCharges);
+        const shareSummaryPreview = buildPoShareSummary(sharePo);
+        const smtpReady = Boolean(mailStatus?.smtpConfigured);
+        const vendorContactLabel =
+          [sharePo.supplierContactName, sharePo.supplierPhone || sharePo.supplier.contacts?.[0]?.phone]
+            .filter(Boolean)
+            .join(' • ') || 'Contact not set';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[3px] flex items-center justify-center p-3 sm:p-5"
+            onClick={() => setSharePo(null)}
+          >
+            <div
+              className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] border border-slate-200/80 ring-1 ring-slate-900/5 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.3)] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="h-1 shrink-0 bg-gradient-to-r from-emerald-500 via-indigo-600 to-violet-500" />
+
+              {/* Header */}
+              <div className="px-5 py-3.5 bg-gradient-to-r from-slate-50/95 via-white to-indigo-50/35 border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-50 to-emerald-50 border border-indigo-200/70 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Share2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h3 className="text-base font-bold text-slate-900 tracking-tight">
+                        {sharePo.status === 'APPROVED_TO_SEND'
+                          ? `Release & Dispatch PO — ${sharePo.poNumber}`
+                          : `Share & Email PO — ${sharePo.poNumber}`}
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${STATUS_BADGE[sharePo.status].cls}`}
+                      >
+                        {STATUS_BADGE[sharePo.status].label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {sharePo.supplier.name} ({sharePo.supplier.partyCode}) • {vendorContactLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSharePo(null)}
+                  aria-label="Close modal"
+                  className="w-8 h-8 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* PO Snapshot + Quick Document Actions Strip */}
+              <div className="px-5 py-2.5 bg-slate-50/90 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200/90 font-semibold text-slate-700">
+                    {sharePo.items.length} Item{sharePo.items.length > 1 ? 's' : ''}
+                  </span>
+                  {user.effectiveCanViewRates && shareTotals.grandTotal > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/80 font-mono font-bold text-indigo-800">
+                      Total: ₹{formatInr(shareTotals.grandTotal)}
+                    </span>
+                  )}
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200/90 text-slate-600 hidden sm:inline-block">
+                    {sharePo.paymentTerms || 'As per agreement'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = sharePo;
+                      setSharePo(null);
+                      setPrintPo(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> View Print PO
+                  </button>
+                  <button
+                    type="button"
+                    disabled={shareBusy !== null}
+                    onClick={() => handleDownloadPoPdf(sharePo)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {shareBusy === 'pdf' ? 'Downloading...' : 'Download .PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopySummary}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    {copiedSummary ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedSummary ? 'Copied!' : 'Copy Summary'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto bg-slate-50/40 p-4 sm:p-5 space-y-3.5">
+                {shareError && <ErpBanner banner={{ type: 'err', text: shareError }} />}
+                {shareSuccess && <ErpBanner banner={{ type: 'ok', text: shareSuccess }} />}
+
+                {sharePo.status === 'APPROVED_TO_SEND' && (
+                  <div className="px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-200/80 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-sky-900">
+                      <span className="font-bold">Ready to Send:</span> Sharing on WhatsApp or Email automatically releases this PO and unlocks Store GRN — or click Release Only.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={shareBusy !== null}
+                      onClick={handleReleaseOnly}
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {shareBusy === 'release' ? 'Releasing...' : 'Release PO Only'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* LEFT CARD: WHATSAPP & MOBILE SHARE */}
+                  <div className="lg:col-span-5 rounded-2xl border border-emerald-200/80 bg-white shadow-2xs p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                            <MessageCircle className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900">WhatsApp &amp; Mobile</h4>
+                            <p className="text-[11px] text-slate-500">Direct chat + attached PO PDF</p>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                          Instant
+                        </span>
+                      </div>
+
+                      <ErpField label="Vendor WhatsApp Number">
+                        <ErpInput
+                          type="tel"
+                          value={shareWhatsappPhone}
+                          onChange={(e) => setShareWhatsappPhone(e.target.value)}
+                          placeholder="10-digit mobile or with country code"
+                          icon={<Phone className="w-3.5 h-3.5" />}
+                          unit={formatWhatsAppDigits(shareWhatsappPhone).startsWith('91') ? '+91' : undefined}
+                        />
+                      </ErpField>
+
+                      <div>
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                          WhatsApp Message Preview
+                        </div>
+                        <div className="rounded-xl border border-slate-200/90 bg-slate-50/80 p-2.5 text-[11px] leading-relaxed text-slate-700 font-mono whitespace-pre-wrap max-h-32 overflow-y-auto">
+                          {shareSummaryPreview}
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-start gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={waDownloadPdf}
+                          onChange={(e) => setWaDownloadPdf(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                        />
+                        <span>
+                          Auto-download <span className="font-mono font-semibold text-slate-800">.PDF</span> on click so you can drop it in WhatsApp chat
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="space-y-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={shareBusy !== null}
+                        onClick={handleShareWhatsApp}
+                        className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs sm:text-sm font-semibold shadow-sm shadow-emerald-500/20 cursor-pointer disabled:opacity-50"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        {shareBusy === 'whatsapp'
+                          ? 'Opening WhatsApp...'
+                          : sharePo.status === 'APPROVED_TO_SEND'
+                            ? 'Release & Share on WhatsApp'
+                            : 'Share on WhatsApp'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={shareBusy !== null}
+                        onClick={handleNativeShare}
+                        title="Share PDF directly via Phone / Mac Share Sheet"
+                        className="w-full inline-flex items-center justify-center gap-2 h-9 px-3.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        {shareBusy === 'native' ? 'Preparing PDF...' : 'Mobile Share Sheet (Send PDF File)'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* RIGHT CARD: EMAIL PURCHASE ORDER */}
+                  <form
+                    onSubmit={handleSendEmailDirect}
+                    className="lg:col-span-7 rounded-2xl border border-slate-200/90 bg-white shadow-2xs p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+                            <Mail className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900">Email Purchase Order</h4>
+                            <p className="text-[11px] text-slate-500">Official PO with PDF sent to vendor inbox</p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border ${
+                            smtpReady
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                              : 'bg-sky-50 border-sky-200 text-sky-700'
+                          }`}
+                        >
+                          {smtpReady
+                            ? `Direct SMTP Ready${mailStatus?.fromAddress ? ` (${mailStatus.fromAddress})` : ''}`
+                            : 'Gmail / Mail App Mode'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <ErpField label="Vendor Recipient Email" required>
+                          <ErpInput
+                            type="email"
+                            required
+                            value={shareEmailTo}
+                            onChange={(e) => setShareEmailTo(e.target.value)}
+                            placeholder="vendor@company.com"
+                            icon={<Mail className="w-3.5 h-3.5" />}
+                          />
+                        </ErpField>
+                        <ErpField label="CC Emails (Optional)">
+                          <ErpInput
+                            type="text"
+                            value={shareEmailCc}
+                            onChange={(e) => setShareEmailCc(e.target.value)}
+                            placeholder="accounts@jps.com, md@jps.com"
+                          />
+                        </ErpField>
+                      </div>
+
+                      <ErpField label="Email Subject" required>
+                        <ErpInput
+                          type="text"
+                          required
+                          value={shareEmailSubject}
+                          onChange={(e) => setShareEmailSubject(e.target.value)}
+                        />
+                      </ErpField>
+
+                      <ErpField label="Cover Note to Vendor">
+                        <ErpTextarea
+                          rows={2}
+                          value={shareEmailMsg}
+                          onChange={(e) => setShareEmailMsg(e.target.value)}
+                          placeholder="Write a cover note for the supplier..."
+                        />
+                      </ErpField>
+                    </div>
+
+                    <div className="space-y-2 pt-1">
+                      {smtpReady ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={shareBusy !== null}
+                            className="flex-1 min-w-[190px] inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs sm:text-sm font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer disabled:opacity-50"
+                          >
+                            <Mail className="w-4 h-4" />
+                            {shareBusy === 'email'
+                              ? 'Sending Email + PDF...'
+                              : sharePo.status === 'APPROVED_TO_SEND'
+                                ? 'Release & Send Email (PDF)'
+                                : 'Send Email with .PDF'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={shareBusy !== null}
+                            onClick={() => handleExternalMailCompose('gmail')}
+                            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Gmail
+                          </button>
+                          <button
+                            type="button"
+                            disabled={shareBusy !== null}
+                            onClick={() => handleExternalMailCompose('mailto')}
+                            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            <Mail className="w-3.5 h-3.5" /> Mail App
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={shareBusy !== null}
+                              onClick={() => handleExternalMailCompose('gmail')}
+                              className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs sm:text-sm font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer disabled:opacity-50"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                              {shareBusy === 'gmail' ? 'Opening Gmail...' : 'Open in Gmail + .PDF'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={shareBusy !== null}
+                              onClick={() => handleExternalMailCompose('mailto')}
+                              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              {shareBusy === 'mailto' ? 'Opening...' : 'Default Mail App + .PDF'}
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-slate-500 leading-snug">
+                            Clicking Gmail / Mail App downloads <span className="font-mono font-semibold text-slate-700">PO-{sharePo.poNumber}.pdf</span> to attach cleanly. For 1-click auto-send, set <span className="font-mono">SMTP_HOST/USER/PASS</span> in <span className="font-mono">apps/api/.env</span>.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </form>
+                </div>
+              </div>
+
+              <div className="shrink-0 px-5 py-3 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500">
+                  PO status &amp; email dispatches are automatically tracked in audit history.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSharePo(null)}
+                  className="h-9 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Done / Close
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <ErpField label="Roll / Lot No">
-                <ErpInput type="text" value={grnRollNo} onChange={(e) => setGrnRollNo(e.target.value)} placeholder="Auto if blank" />
-              </ErpField>
-              <ErpField label="Remark">
-                <ErpInput type="text" value={grnRemark} onChange={(e) => setGrnRemark(e.target.value)} />
-              </ErpField>
-            </div>
-          </ErpFormSection>
-        </ErpFormModal>
-      )}
+          </div>
+        );
+      })()}
 
       {/* MODAL 3: COMPLETE GST PURCHASE ORDER PDF + REVEX INTERNAL RECEIPT TABLE */}
       {printPo && (() => {
@@ -1927,7 +2996,7 @@ export function PurchaseOrdersView({
             <div id="po-print-modal-card" className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
               <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-white">
                 <span className="text-sm font-bold text-slate-800">Official Purchase Order (GST Format + Internal GRN Table)</span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {canEditCompany && onOpenCompanySettings && (
                     <button
                       type="button"
@@ -1935,18 +3004,39 @@ export function PurchaseOrdersView({
                         setPrintPo(null);
                         onOpenCompanySettings();
                       }}
-                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                     >
                       <Settings className="w-3.5 h-3.5" /> Edit Company Header
                     </button>
                   )}
                   <button
+                    type="button"
+                    onClick={() => handleDownloadPoPdf(printPo)}
+                    disabled={shareBusy === 'pdf'}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" /> {shareBusy === 'pdf' ? 'Downloading...' : 'Download .PDF'}
+                  </button>
+                  {canSend && (printPo.status === 'APPROVED_TO_SEND' || printPo.status === 'RELEASED' || printPo.status === 'PARTIAL_RECEIVED' || printPo.status === 'COMPLETED') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = printPo;
+                        setPrintPo(null);
+                        openShareModal(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" /> Email / WhatsApp
+                    </button>
+                  )}
+                  <button
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" /> Print / Save PDF
                   </button>
-                  <button onClick={() => setPrintPo(null)} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+                  <button onClick={() => setPrintPo(null)} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer">
                     <X className="w-5 h-5" />
                   </button>
                 </div>

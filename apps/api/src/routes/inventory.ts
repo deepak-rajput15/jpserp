@@ -28,6 +28,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           sku_code: string;
           display_name: string;
           aliases: string[];
+          po_descriptions: string[];
           base_uom: string;
           secondary_uom: string | null;
           min_stock_alert: string;
@@ -49,6 +50,13 @@ export async function inventoryRoutes(app: FastifyInstance) {
           i.sku_code,
           i.display_name,
           i.aliases,
+          COALESCE((
+            SELECT ARRAY_AGG(DISTINCT poi.description_override)
+            FROM purchase_order_items poi
+            WHERE poi.item_id = i.id
+              AND poi.description_override IS NOT NULL
+              AND poi.description_override <> ''
+          ), ARRAY[]::text[]) AS po_descriptions,
           i.base_uom,
           i.secondary_uom,
           i.min_stock_alert::text,
@@ -98,6 +106,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
             skuCode: r.sku_code,
             displayName: r.display_name,
             aliases: r.aliases ?? [],
+            poDescriptions: r.po_descriptions ?? [],
             baseUom: r.base_uom,
             secondaryUom: r.secondary_uom,
             minStockAlert: minAlert,
@@ -123,7 +132,8 @@ export async function inventoryRoutes(app: FastifyInstance) {
             searchLower &&
             !r.displayName.toLowerCase().includes(searchLower) &&
             !r.skuCode.toLowerCase().includes(searchLower) &&
-            !(r.aliases ?? []).some((a) => a.toLowerCase().includes(searchLower))
+            !(r.aliases ?? []).some((a) => a.toLowerCase().includes(searchLower)) &&
+            !(r.poDescriptions ?? []).some((d) => d.toLowerCase().includes(searchLower))
           ) {
             return false;
           }
@@ -178,6 +188,8 @@ export async function inventoryRoutes(app: FastifyInstance) {
                   { companyName: { contains: search, mode: 'insensitive' } },
                   { item: { displayName: { contains: search, mode: 'insensitive' } } },
                   { item: { skuCode: { contains: search, mode: 'insensitive' } } },
+                  { poReceipts: { some: { poItem: { descriptionOverride: { contains: search, mode: 'insensitive' } } } } },
+                  { item: { poItems: { some: { descriptionOverride: { contains: search, mode: 'insensitive' } } } } },
                   ...(aliasItemIds.length > 0 ? [{ itemId: { in: aliasItemIds } }] : []),
                 ],
               }
@@ -197,6 +209,14 @@ export async function inventoryRoutes(app: FastifyInstance) {
             },
           },
           vendor: { select: { id: true, name: true, partyCode: true } },
+          poReceipts: {
+            select: {
+              invoiceDetail: true,
+              po: { select: { poNumber: true } },
+              poItem: { select: { descriptionOverride: true } },
+            },
+            take: 1,
+          },
         },
         orderBy: [{ inwardDate: 'desc' }, { createdAt: 'desc' }],
         take,
@@ -504,6 +524,9 @@ export async function inventoryRoutes(app: FastifyInstance) {
                   { challanNo: { contains: search, mode: 'insensitive' } },
                   { stockUnit: { rollNo: { contains: search, mode: 'insensitive' } } },
                   { item: { displayName: { contains: search, mode: 'insensitive' } } },
+                  { item: { skuCode: { contains: search, mode: 'insensitive' } } },
+                  { item: { poItems: { some: { descriptionOverride: { contains: search, mode: 'insensitive' } } } } },
+                  { stockUnit: { poReceipts: { some: { poItem: { descriptionOverride: { contains: search, mode: 'insensitive' } } } } } },
                 ],
               }
             : {}),
@@ -517,7 +540,20 @@ export async function inventoryRoutes(app: FastifyInstance) {
               category: { select: { code: true, name: true } },
             },
           },
-          stockUnit: { select: { rollNo: true, status: true } },
+          stockUnit: {
+            select: {
+              rollNo: true,
+              status: true,
+              poReceipts: {
+                select: {
+                  invoiceDetail: true,
+                  po: { select: { poNumber: true } },
+                  poItem: { select: { descriptionOverride: true } },
+                },
+                take: 1,
+              },
+            },
+          },
           vendor: { select: { name: true } },
           createdBy: { select: { empCode: true, name: true } },
         },

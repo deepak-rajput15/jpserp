@@ -32,6 +32,7 @@ interface StockReportItemRow {
   skuCode: string;
   displayName: string;
   aliases: string[];
+  poDescriptions?: string[];
   baseUom: string;
   secondaryUom: string | null;
   minStockAlert: number;
@@ -690,7 +691,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void loadReport()}
-                placeholder="Search SKU, Spec, Alias..."
+                placeholder="Search SKU, Spec, Alias, PO Desc..."
                 className={`${erpControlClass('sm')} w-48 pl-8`}
               />
             </div>
@@ -889,6 +890,18 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                         )}
                       </div>
                       <div className="font-mono text-[10px] text-indigo-700">{r.skuCode}</div>
+                      {r.poDescriptions && r.poDescriptions.filter((d) => d !== r.displayName).length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {r.poDescriptions
+                            .filter((d) => d !== r.displayName)
+                            .slice(0, 2)
+                            .map((d) => (
+                              <span key={d} className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[9.5px] font-medium text-sky-800">
+                                PO: {d}
+                              </span>
+                            ))}
+                        </div>
+                      )}
                     </td>
                     <td className="py-1.5 px-2.5 text-slate-600 whitespace-nowrap">
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium">

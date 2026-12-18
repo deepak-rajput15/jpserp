@@ -4,18 +4,22 @@ import {
   approveAmendPoSchema,
   canUserViewRates,
   createPoSchema,
+  emailPoSchema,
   receivePoSchema,
   poLineInputSchema,
 } from '@jps/shared';
 import type { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { getMailStatus, getSmtpConfig, sendPurchaseOrderEmail } from '../lib/mailer.js';
 import { notifyTier1ForPoApproval, notifyTier2ForPoSend } from '../lib/notifications.js';
+import { generatePurchaseOrderPdf } from '../lib/poPdf.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+import { getOrSeedCompanyProfile } from './company.js';
 
 type PoLineInput = z.infer<typeof poLineInputSchema>;
 
-async function resolvePricingForLine(
+export async function resolvePricingForLine(
   itemId: string,
   supplierId: string,
   pricingMode: 'LAST_PURCHASE' | 'JPS_DECIDED' | 'BLANK',
@@ -120,6 +124,15 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         jpsDecidedRate: jpsDecided.unitPrice,
         jpsDecidedNote: jpsDecided.priceSourceNote,
       });
+    }
+  );
+
+  // 1b. Mail / SMTP configuration status for Vendor Email UI
+  app.get(
+    '/api/v1/purchase-orders/mail-status',
+    { preHandler: [app.authenticate, requirePermission('PO_READ')] },
+    async (_request, reply) => {
+      return reply.send(getMailStatus());
     }
   );
 
@@ -489,6 +502,168 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
     }
   );
 
+  // 5b. Download generated A4 Official PO PDF (respects rate visibility RBAC)
+  app.get(
+    '/api/v1/purchase-orders/:id/pdf',
+    { preHandler: [app.authenticate, requirePermission('PO_READ')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const { inline } = request.query as { inline?: string };
+      const po = await prisma.purchaseOrder.findUnique({
+        where: { id },
+        include: {
+          supplier: { include: { contacts: true } },
+          requestedBy: { select: { empCode: true, name: true } },
+          approvedBy: { select: { empCode: true, name: true } },
+          sentBy: { select: { empCode: true, name: true } },
+          items: { orderBy: { sNo: 'asc' }, include: { item: true } },
+          receipts: {
+            orderBy: { receivedDate: 'desc' },
+            include: { poItem: { include: { item: true } } },
+          },
+        },
+      });
+      if (!po) return reply.status(404).send({ error: 'Purchase Order not found' });
+
+      const company = await getOrSeedCompanyProfile();
+      const includeRates = canUserViewRates({
+        tier: request.user.tier,
+        departmentCode: request.user.departmentCode,
+        canViewRates: request.user.canViewRates,
+      });
+
+      const { buffer, filename } = await generatePurchaseOrderPdf(po, company, { includeRates });
+      const disposition = inline === '1' || inline === 'true' ? 'inline' : 'attachment';
+
+      return reply
+        .header('Content-Type', 'application/pdf')
+        .header('Content-Disposition', `${disposition}; filename="${filename}"`)
+        .header('Content-Length', buffer.length)
+        .send(buffer);
+    }
+  );
+
+  // 5c. Email PO to Vendor with Official PDF Attached (optionally auto-releases APPROVED_TO_SEND PO)
+  app.post(
+    '/api/v1/purchase-orders/:id/email',
+    { preHandler: [app.authenticate, requirePermission('PO_SEND')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = emailPoSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
+      }
+      const d = parsed.data;
+
+      if (!getSmtpConfig()) {
+        return reply.status(422).send({
+          error:
+            'Direct Email SMTP is not configured on the server yet. Please use "Open in Mail App" or download PDF to attach manually.',
+          code: 'SMTP_NOT_CONFIGURED',
+        });
+      }
+
+      const po = await prisma.purchaseOrder.findUnique({
+        where: { id },
+        include: {
+          supplier: { include: { contacts: true } },
+          requestedBy: { select: { empCode: true, name: true } },
+          approvedBy: { select: { empCode: true, name: true } },
+          sentBy: { select: { empCode: true, name: true } },
+          items: { orderBy: { sNo: 'asc' }, include: { item: true } },
+        },
+      });
+      if (!po) return reply.status(404).send({ error: 'Purchase Order not found' });
+
+      if (po.status === 'PENDING_APPROVAL') {
+        return reply.status(409).send({
+          error: 'Approve PO (OK / Amend) before emailing it to the supplier.',
+        });
+      }
+      if (po.status === 'CANCELLED') {
+        return reply.status(409).send({ error: 'Cannot email a cancelled Purchase Order.' });
+      }
+      if (po.status === 'APPROVED_TO_SEND' && !d.autoRelease) {
+        return reply.status(409).send({
+          error: 'Release the PO first or enable autoRelease when dispatching to supplier.',
+        });
+      }
+
+      const company = await getOrSeedCompanyProfile();
+      const includeRates = canUserViewRates({
+        tier: request.user.tier,
+        departmentCode: request.user.departmentCode,
+        canViewRates: request.user.canViewRates,
+      });
+
+      const poForPdf =
+        po.status === 'APPROVED_TO_SEND' && d.autoRelease
+          ? { ...po, status: 'RELEASED', sentBy: { name: request.user.name } }
+          : po;
+      const { buffer, filename } = await generatePurchaseOrderPdf(poForPdf, company, { includeRates });
+
+      const mailInfo = await sendPurchaseOrderEmail({
+        to: d.to,
+        cc: d.cc,
+        subject: d.subject,
+        message: d.message,
+        replyTo: company.email,
+        po: poForPdf,
+        company,
+        pdfBuffer: buffer,
+        pdfFilename: filename,
+        includeRates,
+      });
+
+      let updatedPo = po;
+      if (po.status === 'APPROVED_TO_SEND' && d.autoRelease) {
+        updatedPo = await prisma.purchaseOrder.update({
+          where: { id },
+          data: {
+            status: 'RELEASED',
+            sentById: request.user.userId,
+            sentAt: new Date(),
+          },
+          include: {
+            supplier: { include: { contacts: true } },
+            requestedBy: { select: { empCode: true, name: true } },
+            approvedBy: { select: { empCode: true, name: true } },
+            sentBy: { select: { empCode: true, name: true } },
+            items: { orderBy: { sNo: 'asc' }, include: { item: true } },
+          },
+        });
+        await recordAuditLog(prisma, {
+          userId: request.user.userId,
+          action: 'PO_SEND_RELEASE',
+          entityType: 'PURCHASE_ORDER',
+          entityId: id,
+          before: { status: po.status },
+          after: { status: 'RELEASED', via: 'EMAIL_DISPATCH' },
+        });
+      }
+
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'PO_EMAIL_SENT',
+        entityType: 'PURCHASE_ORDER',
+        entityId: id,
+        after: {
+          to: d.to,
+          cc: d.cc || [],
+          subject: d.subject || `Purchase Order ${po.poNumber}`,
+          messageId: mailInfo.messageId,
+        },
+      });
+
+      return replyWithRateMask(reply, request.user, {
+        ok: true,
+        messageId: mailInfo.messageId,
+        accepted: mailInfo.accepted,
+        purchaseOrder: updatedPo,
+      });
+    }
+  );
+
   // 6. Tier 1 ONLY: Cancel PO
   app.post(
     '/api/v1/purchase-orders/:id/cancel',
@@ -512,7 +687,7 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
     }
   );
 
-  // 7. Receive Material (GRN against Released PO -> syncs Module 2 StockUnit + StockLedger + PO Internal Table)
+  // 7. Receive Material (Single or Multi-Item Batch GRN against Released PO -> syncs Module 2 StockUnit + StockLedger + PO Internal Table)
   app.post(
     '/api/v1/purchase-orders/:id/receive',
     { preHandler: [app.authenticate, requirePermission('PO_RECEIVE')] },
@@ -523,13 +698,29 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
-      if (d.grossKg <= d.coreKg) {
-        return reply.status(400).send({ error: 'Gross Kg must be greater than Core Kg' });
+
+      const linesToReceive =
+        d.items && d.items.length > 0
+          ? d.items
+          : [
+              {
+                poItemId: d.poItemId!,
+                qtyReceived: d.qtyReceived!,
+                grossKg: d.grossKg!,
+                coreKg: d.coreKg ?? 0,
+                rollNo: d.rollNo ?? '',
+                remark: d.remark,
+              },
+            ];
+
+      for (const entry of linesToReceive) {
+        if (entry.grossKg <= (entry.coreKg ?? 0)) {
+          return reply.status(400).send({ error: 'Gross Kg must be greater than Core Kg for every item' });
+        }
       }
 
       const receivedDate = d.receivedDate ? new Date(d.receivedDate) : new Date();
       const dateTag = receivedDate.toISOString().slice(0, 10).replace(/-/g, '');
-      const netKg = Number((d.grossKg - d.coreKg).toFixed(3));
 
       const txResult = await prisma.$transaction(async (tx) => {
         const po = await tx.purchaseOrder.findUnique({
@@ -548,95 +739,142 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
           Array<{
             id: string;
             po_id: string;
+            s_no: number;
             item_id: string;
             ordered_qty: string;
             received_qty: string;
             unit_price: string | null;
           }>
         >`
-          SELECT id, po_id, item_id, ordered_qty::text, received_qty::text, unit_price::text
+          SELECT id, po_id, s_no, item_id, ordered_qty::text, received_qty::text, unit_price::text
           FROM purchase_order_items
-          WHERE id = ${d.poItemId} AND po_id = ${id}
+          WHERE po_id = ${id}
+          ORDER BY s_no ASC
           FOR UPDATE
         `;
-        if (lockedLines.length === 0) {
-          return { errorStatus: 404, errorMsg: 'PO line item not found' };
+
+        const lineStateMap = new Map(
+          lockedLines.map((l) => [
+            l.id,
+            {
+              ...l,
+              orderedQtyNum: Number(l.ordered_qty),
+              receivedQtyNum: Number(l.received_qty),
+            },
+          ])
+        );
+
+        for (const entry of linesToReceive) {
+          if (!lineStateMap.has(entry.poItemId)) {
+            return { errorStatus: 404, errorMsg: `PO line item not found: ${entry.poItemId}` };
+          }
         }
-        const line = lockedLines[0];
 
-        const rollNo =
-          d.rollNo?.trim().toUpperCase() ||
-          `PO-${po.poNumber.replace(/[^A-Z0-9]+/g, '')}-${dateTag}-${Math.floor(100 + Math.random() * 900)}`.slice(0, 75);
+        const poClean = po.poNumber.replace(/[^A-Z0-9]+/g, '');
+        const usedRollNos = new Set<string>();
+        const receipts: any[] = [];
+        const stockUnits: any[] = [];
+        const touchedLineIds = new Set<string>();
 
-        // Create Module 2 StockUnit + StockLedger INWARD
-        const unit = await tx.stockUnit.create({
-          data: {
-            rollNo,
-            itemId: line.item_id,
-            vendorId: po.supplierId,
-            companyName: po.supplier.name,
-            challanNo: d.invoiceDetail,
-            inwardDate: receivedDate,
-            grossKg: d.grossKg,
-            coreKg: d.coreKg,
-            initialNetKg: netKg,
-            remainingNetKg: netKg,
-            initialNos: Math.max(1, Math.round(d.qtyReceived)),
-            remainingNos: Math.max(1, Math.round(d.qtyReceived)),
-            ratePerKg: line.unit_price ? Number(line.unit_price) : null,
-            status: 'IN_STOCK',
-            isOpening: false,
-          },
-        });
+        for (let idx = 0; idx < linesToReceive.length; idx++) {
+          const entry = linesToReceive[idx];
+          const line = lineStateMap.get(entry.poItemId)!;
+          const coreKg = entry.coreKg ?? 0;
+          const netKg = Number((entry.grossKg - coreKg).toFixed(3));
+          const effectiveRemark = entry.remark?.trim() || d.remark?.trim() || null;
 
-        const itemAgg = await tx.stockUnit.aggregate({
-          where: { itemId: line.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
-          _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
-        });
+          let rollNo = entry.rollNo?.trim().toUpperCase() || '';
+          if (rollNo) {
+            if (usedRollNos.has(rollNo)) {
+              return { errorStatus: 400, errorMsg: `Duplicate Roll / Lot No in GRN batch: ${rollNo}` };
+            }
+          } else {
+            do {
+              const rand = Math.floor(100 + Math.random() * 900);
+              const suffix = linesToReceive.length > 1 ? `-${line.s_no}-${rand}` : `-${rand}`;
+              rollNo = `PO-${poClean}-${dateTag}${suffix}`.slice(0, 75);
+            } while (usedRollNos.has(rollNo));
+          }
+          usedRollNos.add(rollNo);
 
-        await tx.stockLedger.create({
-          data: {
-            movementType: 'INWARD',
-            entryDate: receivedDate,
-            itemId: line.item_id,
-            stockUnitId: unit.id,
-            vendorId: po.supplierId,
-            departmentCode: po.concernedDepartment,
-            jobName: `PO: ${po.poNumber}`,
-            challanNo: d.invoiceDetail,
-            grossKg: d.grossKg,
-            coreKg: d.coreKg,
-            deltaNetKg: netKg,
-            closingNetKg: Number(itemAgg._sum.remainingNetKg ?? netKg),
-            deltaNos: Math.max(1, Math.round(d.qtyReceived)),
-            closingNos: Number(itemAgg._sum.remainingNos ?? 1),
-            ratePerKg: line.unit_price ? Number(line.unit_price) : null,
-            remarks: d.remark || `Received against PO ${po.poNumber}`,
-            createdById: request.user.userId,
-          },
-        });
+          // Create Module 2 StockUnit + StockLedger INWARD
+          const unit = await tx.stockUnit.create({
+            data: {
+              rollNo,
+              itemId: line.item_id,
+              vendorId: po.supplierId,
+              companyName: po.supplier.name,
+              challanNo: d.invoiceDetail,
+              inwardDate: receivedDate,
+              grossKg: entry.grossKg,
+              coreKg,
+              initialNetKg: netKg,
+              remainingNetKg: netKg,
+              initialNos: Math.max(1, Math.round(entry.qtyReceived)),
+              remainingNos: Math.max(1, Math.round(entry.qtyReceived)),
+              ratePerKg: line.unit_price ? Number(line.unit_price) : null,
+              status: 'IN_STOCK',
+              isOpening: false,
+            },
+          });
 
-        const newReceived = Number((Number(line.received_qty) + d.qtyReceived).toFixed(3));
-        const newPending = Math.max(0, Number((Number(line.ordered_qty) - newReceived).toFixed(3)));
+          const itemAgg = await tx.stockUnit.aggregate({
+            where: { itemId: line.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+            _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
+          });
 
-        await tx.purchaseOrderItem.update({
-          where: { id: line.id },
-          data: { receivedQty: newReceived, pendingQty: newPending },
-        });
+          await tx.stockLedger.create({
+            data: {
+              movementType: 'INWARD',
+              entryDate: receivedDate,
+              itemId: line.item_id,
+              stockUnitId: unit.id,
+              vendorId: po.supplierId,
+              departmentCode: po.concernedDepartment,
+              jobName: `PO: ${po.poNumber}`,
+              challanNo: d.invoiceDetail,
+              grossKg: entry.grossKg,
+              coreKg,
+              deltaNetKg: netKg,
+              closingNetKg: Number(itemAgg._sum.remainingNetKg ?? netKg),
+              deltaNos: Math.max(1, Math.round(entry.qtyReceived)),
+              closingNos: Number(itemAgg._sum.remainingNos ?? 1),
+              ratePerKg: line.unit_price ? Number(line.unit_price) : null,
+              remarks: effectiveRemark || `Received against PO ${po.poNumber}`,
+              createdById: request.user.userId,
+            },
+          });
 
-        const receipt = await tx.purchaseOrderReceipt.create({
-          data: {
-            poId: id,
-            poItemId: line.id,
-            stockUnitId: unit.id,
-            invoiceDetail: d.invoiceDetail,
-            qtyReceived: d.qtyReceived,
-            qtyPendingAfter: newPending,
-            receivedDate,
-            remark: d.remark || null,
-            receivedById: request.user.userId,
-          },
-        });
+          line.receivedQtyNum = Number((line.receivedQtyNum + entry.qtyReceived).toFixed(3));
+          const newPending = Math.max(0, Number((line.orderedQtyNum - line.receivedQtyNum).toFixed(3)));
+          touchedLineIds.add(line.id);
+
+          const receipt = await tx.purchaseOrderReceipt.create({
+            data: {
+              poId: id,
+              poItemId: line.id,
+              stockUnitId: unit.id,
+              invoiceDetail: d.invoiceDetail,
+              qtyReceived: entry.qtyReceived,
+              qtyPendingAfter: newPending,
+              receivedDate,
+              remark: effectiveRemark,
+              receivedById: request.user.userId,
+            },
+          });
+
+          receipts.push(receipt);
+          stockUnits.push(unit);
+        }
+
+        for (const lineId of touchedLineIds) {
+          const line = lineStateMap.get(lineId)!;
+          const pendingQty = Math.max(0, Number((line.orderedQtyNum - line.receivedQtyNum).toFixed(3)));
+          await tx.purchaseOrderItem.update({
+            where: { id: lineId },
+            data: { receivedQty: line.receivedQtyNum, pendingQty },
+          });
+        }
 
         // Recompute overall PO status
         const allLines = await tx.purchaseOrderItem.findMany({ where: { poId: id } });
@@ -647,11 +885,23 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
           include: {
             supplier: true,
             items: { orderBy: { sNo: 'asc' }, include: { item: true } },
-            receipts: { orderBy: { receivedDate: 'desc' }, include: { stockUnit: true } },
+            receipts: {
+              orderBy: { receivedDate: 'desc' },
+              include: {
+                poItem: { select: { sNo: true, descriptionOverride: true, item: { select: { displayName: true } } } },
+                stockUnit: true,
+              },
+            },
           },
         });
 
-        return { purchaseOrder: updatedPo, receipt, stockUnit: unit };
+        return {
+          purchaseOrder: updatedPo,
+          receipts,
+          stockUnits,
+          receipt: receipts[0],
+          stockUnit: stockUnits[0],
+        };
       });
 
       if ('errorStatus' in txResult) {
@@ -665,9 +915,12 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         entityId: id,
         after: {
           invoiceDetail: d.invoiceDetail,
-          qtyReceived: d.qtyReceived,
-          netKg,
-          rollNo: txResult.stockUnit.rollNo,
+          itemsCount: txResult.receipts.length,
+          totalQtyReceived: txResult.receipts.reduce((s, r) => s + Number(r.qtyReceived), 0),
+          totalNetKg: Number(
+            txResult.stockUnits.reduce((s, u) => s + Number(u.initialNetKg ?? 0), 0).toFixed(3)
+          ),
+          rollNos: txResult.stockUnits.map((u) => u.rollNo),
         },
       });
 

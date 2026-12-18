@@ -30,6 +30,7 @@ enum CategoryGroup {
 
 enum PartyRole {
   VENDOR
+  MANUFACTURER
   CUSTOMER
   JOBWORKER
   TRANSPORTER

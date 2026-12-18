@@ -207,6 +207,7 @@ export async function generateStockReport(params: {
       sku_code: string;
       display_name: string;
       aliases: string[];
+      po_descriptions: string[];
       base_uom: string;
       secondary_uom: string | null;
       min_stock_alert: string;
@@ -293,6 +294,13 @@ export async function generateStockReport(params: {
       i.sku_code,
       i.display_name,
       i.aliases,
+      COALESCE((
+        SELECT ARRAY_AGG(DISTINCT poi.description_override)
+        FROM purchase_order_items poi
+        WHERE poi.item_id = i.id
+          AND poi.description_override IS NOT NULL
+          AND poi.description_override <> ''
+      ), ARRAY[]::text[]) AS po_descriptions,
       i.base_uom,
       i.secondary_uom,
       i.min_stock_alert::text,
@@ -367,6 +375,7 @@ export async function generateStockReport(params: {
         skuCode: r.sku_code,
         displayName: r.display_name,
         aliases: r.aliases ?? [],
+        poDescriptions: r.po_descriptions ?? [],
         baseUom: r.base_uom,
         secondaryUom: r.secondary_uom,
         minStockAlert: Number(r.min_stock_alert),
@@ -406,7 +415,8 @@ export async function generateStockReport(params: {
         searchLower &&
         !row.displayName.toLowerCase().includes(searchLower) &&
         !row.skuCode.toLowerCase().includes(searchLower) &&
-        !(row.aliases ?? []).some((a) => a.toLowerCase().includes(searchLower))
+        !(row.aliases ?? []).some((a) => a.toLowerCase().includes(searchLower)) &&
+        !(row.poDescriptions ?? []).some((d) => d.toLowerCase().includes(searchLower))
       ) {
         return false;
       }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CATEGORY_FIELD_UNITS,
   KEY_CATEGORIES,
@@ -12,7 +12,27 @@ import {
   type CategoryGroup,
   type DefineSkuInput,
 } from '@jps/shared';
-import { Plus, Search, Lock, Trash2, Sparkles, X, Edit3 } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  Lock,
+  Trash2,
+  Sparkles,
+  Edit3,
+  PackagePlus,
+  Tag,
+  Bookmark,
+  Hash,
+  Building2,
+  Palette,
+  Ruler,
+  Scale,
+  Layers,
+  IndianRupee,
+  Boxes,
+  Receipt,
+  CheckCircle2,
+} from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import {
   ErpBanner,
@@ -45,6 +65,63 @@ interface MasterItem {
   } | null;
 }
 
+const GROUP_THEME: Record<string, { label: string; badgeCls: string; stripCls: string }> = {
+  RM: {
+    label: 'Raw Material',
+    badgeCls: 'bg-sky-50 text-sky-700 border-sky-200/80',
+    stripCls: 'border-sky-200/75 bg-gradient-to-r from-sky-50/70 via-slate-50/80 to-white',
+  },
+  WIP: {
+    label: 'Work-In-Progress',
+    badgeCls: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+    stripCls: 'border-indigo-200/75 bg-gradient-to-r from-indigo-50/70 via-violet-50/40 to-white',
+  },
+  FG: {
+    label: 'Finished Goods',
+    badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+    stripCls: 'border-emerald-200/75 bg-gradient-to-r from-emerald-50/70 via-teal-50/40 to-white',
+  },
+};
+
+function getSpecFieldIcon(key: string): React.ReactNode {
+  if (key === 'partyName') return <Building2 className="w-3.5 h-3.5" />;
+  if (key === 'colour' || key === 'paperColour' || key === 'styleColor') return <Palette className="w-3.5 h-3.5" />;
+  if (key === 'hsnCode' || key === 'code' || key === 'defineCode') return <Hash className="w-3.5 h-3.5" />;
+  if (key === 'presentPrice') return <IndianRupee className="w-3.5 h-3.5" />;
+  if (['sizeMm', 'size', 'bagSize', 'widthInch', 'widthMm', 'sizeInch', 'paperSizeInch'].includes(key)) {
+    return <Ruler className="w-3.5 h-3.5" />;
+  }
+  if (
+    ['denier', 'denierWeight', 'gauge', 'paperGauge', 'gsm', 'coatingGsm', 'bagWtKg', 'bagWeightGms', 'weightGms', 'drumWtKg', 'micron', 'solids'].includes(key)
+  ) {
+    return <Scale className="w-3.5 h-3.5" />;
+  }
+  return <Layers className="w-3.5 h-3.5" />;
+}
+
+function isShortSegmentedField(field: CategoryDefinition['fields'][number]): boolean {
+  const opts = field.options ?? [];
+  if (field.type !== 'select' || opts.length < 2) return false;
+  if (opts.length <= 3) return opts.every((o) => o.length <= 9);
+  if (opts.length === 4) return opts.every((o) => o.length <= 4);
+  return false;
+}
+
+const DEFINE_FIELD_META: Array<{
+  key: keyof DefineSkuInput;
+  label: string;
+  options: ReadonlyArray<{ code: string; label: string }>;
+}> = [
+  { key: 'product', label: 'Product', options: DEFINE_OPTIONS.product },
+  { key: 'layerType', label: 'Layer', options: DEFINE_OPTIONS.layerType },
+  { key: 'polymer', label: 'Polymer', options: DEFINE_OPTIONS.polymer },
+  { key: 'colorStyle', label: 'Colour', options: DEFINE_OPTIONS.colorStyle },
+  { key: 'lamination', label: 'Lamination', options: DEFINE_OPTIONS.lamination },
+  { key: 'form', label: 'Form', options: DEFINE_OPTIONS.form },
+  { key: 'bottomType', label: 'Bottom', options: DEFINE_OPTIONS.bottomType },
+  { key: 'topType', label: 'Top', options: DEFINE_OPTIONS.topType },
+];
+
 export function MasterCatalogView({
   user,
   initialCategoryCode,
@@ -68,8 +145,7 @@ export function MasterCatalogView({
   const [createCatCode, setCreateCatCode] = useState<string>(initialCategoryCode || 'UNLAM_FABRIC');
   const [displayName, setDisplayName] = useState('');
   const [skuCode, setSkuCode] = useState('');
-  const [aliases, setAliases] = useState<string[]>([]);
-  const [aliasDraft, setAliasDraft] = useState('');
+  const [alias, setAlias] = useState('');
   const [itemVendorId, setItemVendorId] = useState('');
   const [customMfg, setCustomMfg] = useState('');
   const [attrs, setAttrs] = useState<Record<string, string>>({});
@@ -82,7 +158,9 @@ export function MasterCatalogView({
   const [vendors, setVendors] = useState<
     Array<{ id: string; partyCode: string; name: string; gstin: string | null; city: string | null }>
   >([]);
-  const aliasInputRef = useRef<HTMLInputElement>(null);
+  const [manufacturers, setManufacturers] = useState<
+    Array<{ id: string; partyCode: string; name: string }>
+  >([]);
   const [useDefineBuilder, setUseDefineBuilder] = useState(false);
   const [defineInput, setDefineInput] = useState<DefineSkuInput>({
     product: 'B',
@@ -146,12 +224,20 @@ export function MasterCatalogView({
 
   useEffect(() => {
     if (!canCreate && !canEdit) return;
-    apiFetch<{
-      parties: Array<{ id: string; partyCode: string; name: string; gstin: string | null; city: string | null }>;
-    }>('/api/v1/parties?role=VENDOR')
-      .then((res) => setVendors(res.parties))
+    Promise.all([
+      apiFetch<{
+        parties: Array<{ id: string; partyCode: string; name: string; gstin: string | null; city: string | null }>;
+      }>('/api/v1/parties?role=VENDOR'),
+      apiFetch<{
+        parties: Array<{ id: string; partyCode: string; name: string }>;
+      }>('/api/v1/parties?role=MANUFACTURER'),
+    ])
+      .then(([vRes, mRes]) => {
+        setVendors(vRes.parties);
+        setManufacturers(mRes.parties);
+      })
       .catch(() => {
-        /* vendor prefetch is optional */
+        /* vendor & manufacturer prefetch is optional */
       });
   }, [canCreate, canEdit]);
 
@@ -181,16 +267,6 @@ export function MasterCatalogView({
   const modalCategoryDef: CategoryDefinition =
     KEY_CATEGORIES.find((c) => c.code === (editingItem ? editingItem.category.code : activeCategoryDef.code)) ??
     activeCategoryDef;
-
-  function addAliasTokens(rawText: string) {
-    const tokens = rawText
-      .split(/[\n,]+/)
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean);
-    if (tokens.length === 0) return;
-    setAliases((prev) => Array.from(new Set([...prev, ...tokens])));
-    setAliasDraft('');
-  }
 
   function handleNameChange(val: string) {
     setDisplayName(val);
@@ -228,8 +304,7 @@ export function MasterCatalogView({
     if (selectedCat !== 'ALL') setCreateCatCode(selectedCat);
     setDisplayName('');
     setSkuCode('');
-    setAliases([]);
-    setAliasDraft('');
+    setAlias('');
     setItemVendorId('');
     setCustomMfg('');
     setInvoiceNo('');
@@ -242,14 +317,13 @@ export function MasterCatalogView({
     setShowCreate(true);
   }
 
-  function openEditModal(it: MasterItem, focusAlias = false) {
+  function openEditModal(it: MasterItem) {
     setEditingItem(it);
     setModalError('');
     setCreateCatCode(it.category.code);
     setDisplayName(it.displayName);
     setSkuCode(it.skuCode);
-    setAliases(it.aliases ?? []);
-    setAliasDraft('');
+    setAlias((it.aliases ?? []).join(', '));
     setCustomMfg('');
     setInvoiceNo('');
     setInvoiceDate('');
@@ -267,9 +341,6 @@ export function MasterCatalogView({
     setMtr(it.openingStock ? String(Number(it.openingStock.mtr)) : '0');
     setNosRolls(it.openingStock ? String(it.openingStock.nosRolls) : '0');
     setShowCreate(true);
-    if (focusAlias) {
-      setTimeout(() => aliasInputRef.current?.focus(), 60);
-    }
   }
 
   const netPreview = Math.max(0, Number(((Number(grossKg) || 0) - (Number(coreKg) || 0)).toFixed(3)));
@@ -295,17 +366,8 @@ export function MasterCatalogView({
         parsedAttrs.vendorName = chosenVendor.name;
       }
 
-      const parsedAliases = Array.from(
-        new Set(
-          [
-            ...aliases,
-            ...aliasDraft
-              .split(/[\n,]+/)
-              .map((s) => s.trim().toUpperCase())
-              .filter(Boolean),
-          ].filter(Boolean)
-        )
-      );
+      const trimmedAlias = alias.trim().toUpperCase();
+      const parsedAliases = trimmedAlias ? [trimmedAlias] : [];
 
       const g = Number(grossKg) || 0;
       const c = Number(coreKg) || 0;
@@ -364,8 +426,7 @@ export function MasterCatalogView({
       setEditingItem(null);
       setDisplayName('');
       setSkuCode('');
-      setAliases([]);
-      setAliasDraft('');
+      setAlias('');
       setItemVendorId('');
       setCustomMfg('');
       setInvoiceNo('');
@@ -495,32 +556,81 @@ export function MasterCatalogView({
       </div>
 
       {/* Unified ERP Form Modal (Create & Edit) */}
-      {showCreate && (
+      {showCreate && (() => {
+        const grpTheme = GROUP_THEME[modalCategoryDef.group] || GROUP_THEME.WIP;
+        const previewSku = useDefineBuilder ? buildDefineSku(defineInput) : skuCode.trim().toUpperCase();
+        const visibleSpecFields = modalCategoryDef.fields.filter((f) => !f.isRateField || user.effectiveCanViewRates);
+        const widePillKeys = new Set(
+          visibleSpecFields
+            .filter(
+              (f) =>
+                f.type === 'select' &&
+                !isShortSegmentedField(f) &&
+                (f.options?.length ?? 0) >= 4 &&
+                (f.options?.length ?? 0) <= 6
+            )
+            .map((f) => f.key)
+        );
+        const compactGridFieldCount = visibleSpecFields.filter((f) => !widePillKeys.has(f.key)).length;
+        const specGridColsCls =
+          compactGridFieldCount <= 2
+            ? compactGridFieldCount === 1
+              ? 'grid-cols-1'
+              : 'grid-cols-1 sm:grid-cols-2'
+            : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
+
+        return (
         <ErpFormModal
           title={editingItem ? `Edit ${modalCategoryDef.name}` : `Onboard New ${modalCategoryDef.name}`}
           badge={`KEY #${modalCategoryDef.keyNumber} · ${modalCategoryDef.group}`}
           subtitle={
             modalCategoryDef.code === 'INK'
-              ? 'Company, Vendor, Ink Series, HSN, Aliases, Packing Size & O/P Unit'
-              : `Standardized master specifications & opening balance (${modalCategoryDef.baseUom})`
+              ? 'Company, Vendor, Ink Series, HSN, Alias, Packing Size & O/P Unit'
+              : `${grpTheme.label} specifications & store unit setup (${modalCategoryDef.baseUom})`
           }
+          icon={editingItem ? <Edit3 className="w-4 h-4" /> : <PackagePlus className="w-4 h-4" />}
           maxWidth="4xl"
           error={modalError || null}
           onClose={() => setShowCreate(false)}
           onSubmit={handleCreate}
           submitLabel={editingItem ? 'Update Master Product' : 'Save Master Product'}
           submitting={submitting}
-          footerNote="All specifications & coded aliases become instantly searchable in Store GRN, Production & PO"
+          footerNote="All specifications & coded alias become instantly searchable in Store GRN, Production & PO"
         >
           <ErpFormSection
             step={1}
-            title="Product Identity, Alias Codes & SKU"
+            compact
+            title="Product Identity, Alias & SKU"
             subtitle={
               modalCategoryDef.code === 'INK'
-                ? 'Paste or type invoice description to auto-extract Series, Type, Colour & Code'
-                : 'Enter primary specification and any alternate coded aliases'
+                ? 'Paste invoice description to auto-extract Series, Type, Colour & Code'
+                : 'Define primary specification, alternate alias & standardized SKU'
             }
           >
+                  {/* Category & Live SKU Snapshot Banner */}
+                  <div className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${grpTheme.stripCls}`}>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`px-2 py-0.5 rounded-full border font-bold text-[11px] ${grpTheme.badgeCls}`}>
+                        KEY #{modalCategoryDef.keyNumber} · {grpTheme.label}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-white/90 border border-slate-200/80 text-[11px] font-medium text-slate-700">
+                        Base Unit: <strong className="font-mono text-slate-900">{modalCategoryDef.baseUom}</strong>
+                        {modalCategoryDef.secondaryUom ? ` · Alt: ${modalCategoryDef.secondaryUom}` : ''}
+                      </span>
+                      {modalCategoryDef.stockShortCodes.length > 0 && (
+                        <span className="hidden sm:inline-block text-[11px] text-slate-500">
+                          Short: <span className="font-mono text-slate-700">{modalCategoryDef.stockShortCodes.slice(0, 2).join(', ')}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-500 font-medium">{editingItem ? 'Locked SKU:' : 'SKU Preview:'}</span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 text-white font-mono font-semibold tracking-wide">
+                        {previewSku || 'AUTO-GENERATED'}
+                      </span>
+                    </div>
+                  </div>
+
                   {selectedCat === 'ALL' && !editingItem && (
                     <ErpField label="Target Category" required>
                       <ErpSelect
@@ -540,15 +650,16 @@ export function MasterCatalogView({
                     </ErpField>
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     <ErpField
                       label={modalCategoryDef.code === 'INK' ? 'Item Description of Goods' : 'Specification / Display Name'}
                       required
-                      className="md:col-span-7"
+                      className="md:col-span-6"
                     >
                       <ErpInput
                         type="text"
                         required
+                        icon={<Tag className="w-3.5 h-3.5" />}
                         value={displayName}
                         onChange={(e) => handleNameChange(e.target.value)}
                         placeholder={
@@ -561,112 +672,79 @@ export function MasterCatalogView({
                       />
                     </ErpField>
 
-                    <ErpField label="Custom SKU Code" hint={editingItem ? 'Locked SKU' : 'Auto if blank'} className="md:col-span-5">
+                    <ErpField label="Alias / Coded Name" hint="Optional" className="md:col-span-3">
                       <ErpInput
                         type="text"
+                        icon={<Bookmark className="w-3.5 h-3.5" />}
+                        value={alias}
+                        onChange={(e) => setAlias(e.target.value)}
+                        placeholder={
+                          modalCategoryDef.code === 'INK'
+                            ? 'e.g. LAMITOP TR YELLOW 260'
+                            : 'Alternate coded name...'
+                        }
+                        className="font-mono uppercase placeholder:normal-case"
+                      />
+                    </ErpField>
+
+                    <ErpField label="Custom SKU Code" hint={editingItem ? 'Locked' : 'Auto if blank'} className="md:col-span-3">
+                      <ErpInput
+                        type="text"
+                        icon={<Hash className="w-3.5 h-3.5" />}
                         disabled={useDefineBuilder || Boolean(editingItem)}
                         value={useDefineBuilder ? buildDefineSku(defineInput) : skuCode}
                         onChange={(e) => setSkuCode(e.target.value)}
                         placeholder="Auto-generated"
-                        className="font-mono uppercase"
+                        className="font-mono uppercase placeholder:normal-case"
                       />
                     </ErpField>
                   </div>
 
-                  <ErpField label="Alias / Coded Names (Optional)" hint="Press Enter or comma to add">
-                    <div className="space-y-2">
-                      <div className="flex gap-2">
-                        <input
-                          ref={aliasInputRef}
-                          type="text"
-                          value={aliasDraft}
-                          onChange={(e) => setAliasDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ',') {
-                              e.preventDefault();
-                              addAliasTokens(aliasDraft);
-                            }
-                          }}
-                          placeholder={
-                            modalCategoryDef.code === 'INK'
-                              ? 'e.g. LAMITOP TR YELLOW 260, XGL-0365 Y260'
-                              : 'Alternate coded names separated by comma...'
-                          }
-                          className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm font-mono uppercase text-slate-900 placeholder:text-slate-400 shadow-2xs transition-all focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => addAliasTokens(aliasDraft)}
-                          className="h-10 px-3.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 shrink-0"
-                        >
-                          + Add Alias
-                        </button>
-                      </div>
-                      {aliases.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {aliases.map((al) => (
-                            <span
-                              key={al}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-xs font-mono font-semibold text-indigo-800"
-                            >
-                              {al}
-                              <button
-                                type="button"
-                                onClick={() => setAliases((prev) => prev.filter((x) => x !== al))}
-                                className="text-indigo-500 hover:text-red-600"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </ErpField>
-
                   {(modalCategoryDef.group === 'FG' || modalCategoryDef.group === 'WIP') && !editingItem && (
-                    <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
-                      <label className="flex items-center justify-between gap-2 text-xs font-bold text-indigo-950 cursor-pointer">
-                        <span className="flex items-center gap-2">
+                    <div className={`rounded-xl border transition-colors ${useDefineBuilder ? 'border-indigo-300 bg-gradient-to-br from-indigo-50/75 via-violet-50/40 to-white shadow-2xs' : 'border-slate-200/90 bg-slate-50/70 hover:bg-slate-50'}`}>
+                      <label className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-indigo-950 cursor-pointer">
+                        <span className="flex items-center gap-2.5">
                           <input
                             type="checkbox"
                             checked={useDefineBuilder}
                             onChange={(e) => setUseDefineBuilder(e.target.checked)}
-                            className="rounded accent-indigo-600"
+                            className="rounded accent-indigo-600 cursor-pointer"
                           />
-                          <Sparkles className="w-4 h-4 text-indigo-600" />
-                          Use DEFINE Sheet Smart SKU Builder
+                          <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                            <Sparkles className="w-3.5 h-3.5" />
+                          </span>
+                          <span>
+                            DEFINE Sheet Smart SKU Builder
+                            <span className="hidden sm:inline font-normal text-slate-500 ml-1.5">— Structured 8-part code generator</span>
+                          </span>
                         </span>
-                        <span className="font-mono px-2.5 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-700">
+                        <span className={`font-mono px-2.5 py-0.5 rounded-lg border text-xs ${useDefineBuilder ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white border-indigo-200 text-indigo-700'}`}>
                           {buildDefineSku(defineInput)}
                         </span>
                       </label>
                       {useDefineBuilder && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                          <ErpSelect value={defineInput.product} onChange={(e) => setDefineInput({ ...defineInput, product: e.target.value as 'B' | 'F' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.product.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.layerType} onChange={(e) => setDefineInput({ ...defineInput, layerType: e.target.value as 'F' | 'N' | 'B' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.layerType.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.polymer} onChange={(e) => setDefineInput({ ...defineInput, polymer: e.target.value as 'P' | 'H' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.polymer.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.colorStyle} onChange={(e) => setDefineInput({ ...defineInput, colorStyle: e.target.value as 'W' | 'N' | 'C' | 'H' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.colorStyle.map((o, idx) => <option key={idx} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.lamination} onChange={(e) => setDefineInput({ ...defineInput, lamination: e.target.value as 'L' | 'U' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.lamination.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.form} onChange={(e) => setDefineInput({ ...defineInput, form: e.target.value as 'T' | 'B' | 'L' | 'C' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.form.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.bottomType} onChange={(e) => setDefineInput({ ...defineInput, bottomType: e.target.value as 'S' | 'D' | 'P' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.bottomType.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
-                          <ErpSelect value={defineInput.topType} onChange={(e) => setDefineInput({ ...defineInput, topType: e.target.value as 'S' | 'Z' | 'E' | 'H' })} className="!h-9 !text-xs">
-                            {DEFINE_OPTIONS.topType.map((o) => <option key={o.code} value={o.code}>{o.code} - {o.label}</option>)}
-                          </ErpSelect>
+                        <div className="px-3.5 pb-3.5 pt-2 border-t border-indigo-200/60 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                          {DEFINE_FIELD_META.map((meta) => (
+                            <div key={meta.key} className="space-y-1">
+                              <span className="block text-[10px] font-bold uppercase tracking-wider text-indigo-800/80">
+                                {meta.label}
+                              </span>
+                              <ErpSelect
+                                uiSize="sm"
+                                value={defineInput[meta.key]}
+                                onChange={(e) =>
+                                  setDefineInput({ ...defineInput, [meta.key]: e.target.value as never })
+                                }
+                                className="!h-8 !bg-white !text-xs"
+                              >
+                                {meta.options.map((o, idx) => (
+                                  <option key={`${o.code}-${idx}`} value={o.code}>
+                                    {o.code} — {o.label}
+                                  </option>
+                                ))}
+                              </ErpSelect>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -675,16 +753,17 @@ export function MasterCatalogView({
 
                 <ErpFormSection
                   step={2}
+                  compact
                   tinted
                   title={`${modalCategoryDef.name} Specifications`}
                   subtitle={
                     modalCategoryDef.code === 'INK'
                       ? 'Company brand, Vendor supplier, Series, HSN code, Packing & O/P unit'
-                      : undefined
+                      : `Technical parameters used across Store GRN, Production & POs`
                   }
                 >
                   {modalCategoryDef.code === 'INK' && (
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className={`p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs grid grid-cols-1 ${attrs.manufacturer === 'OTHER' ? 'md:grid-cols-2' : ''} gap-3.5`}>
                       <ErpField label="Vendor / Supplier (On Invoice)" hint="Links Vendor Rate & Stock">
                         <ErpSearchSelect
                           options={vendorOptions}
@@ -697,45 +776,90 @@ export function MasterCatalogView({
                         <ErpField label="Custom Company / Mfd Name">
                           <ErpInput
                             type="text"
+                            icon={<Building2 className="w-3.5 h-3.5" />}
                             value={customMfg}
                             onChange={(e) => setCustomMfg(e.target.value)}
                             placeholder="Enter Ink Manufacturer / Company..."
-                            className="uppercase"
+                            className="uppercase placeholder:normal-case"
                           />
                         </ErpField>
                       )}
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {modalCategoryDef.fields
-                      .filter((f) => !f.isRateField || user.effectiveCanViewRates)
-                      .map((field) => {
+                  <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+                    <div className={`grid ${specGridColsCls} gap-3.5 items-end`}>
+                      {visibleSpecFields.map((field) => {
                         const unit = CATEGORY_FIELD_UNITS[field.key];
-                        const isPillSelect = field.type === 'select' && (field.options?.length ?? 0) <= 6;
+                        const dynamicOptions =
+                          field.key === 'manufacturer'
+                            ? [
+                                ...Array.from(
+                                  new Set([
+                                    ...(field.options || []).filter((o) => o !== 'OTHER'),
+                                    ...manufacturers.map((m) => m.name.toUpperCase()),
+                                  ])
+                                ),
+                                'OTHER',
+                              ]
+                            : field.options || [];
+                        const isSegmentedShort = isShortSegmentedField(field);
+                        const isWidePills = widePillKeys.has(field.key);
 
-                        if (isPillSelect) {
+                        if (isSegmentedShort) {
                           return (
                             <ErpField
                               key={field.key}
                               label={field.label}
                               required={field.required}
-                              className="sm:col-span-2 lg:col-span-3"
                             >
-                              <div className="flex flex-wrap gap-1.5">
-                                {field.options?.map((opt) => {
+                              <div className="h-10 p-1 rounded-xl bg-slate-100 border border-slate-200/80 grid grid-flow-col auto-cols-fr gap-1">
+                                {dynamicOptions.map((opt) => {
                                   const selected = attrs[field.key] === opt;
                                   return (
                                     <button
                                       key={opt}
                                       type="button"
                                       onClick={() => setAttrs({ ...attrs, [field.key]: opt })}
-                                      className={`h-9 px-3 rounded-lg text-xs font-semibold border transition-all ${
+                                      className={`h-full px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                         selected
-                                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                          ? 'bg-indigo-600 text-white shadow-xs'
+                                          : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      {selected && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                                      <span className="truncate">{opt}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </ErpField>
+                          );
+                        }
+
+                        if (isWidePills) {
+                          return (
+                            <ErpField
+                              key={field.key}
+                              label={field.label}
+                              required={field.required}
+                              className="col-span-full"
+                            >
+                              <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70">
+                                {dynamicOptions.map((opt) => {
+                                  const selected = attrs[field.key] === opt;
+                                  return (
+                                    <button
+                                      key={opt}
+                                      type="button"
+                                      onClick={() => setAttrs({ ...attrs, [field.key]: opt })}
+                                      className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                                        selected
+                                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                                       }`}
                                     >
+                                      {selected && <CheckCircle2 className="w-3 h-3 shrink-0" />}
                                       {opt}
                                     </button>
                                   );
@@ -754,10 +878,10 @@ export function MasterCatalogView({
                                 onChange={(e) => setAttrs({ ...attrs, [field.key]: e.target.value })}
                               >
                                 <option value="">Choose {field.label}...</option>
-                                {attrs[field.key] && !field.options?.includes(attrs[field.key]) && (
+                                {attrs[field.key] && !dynamicOptions.includes(attrs[field.key]) && (
                                   <option value={attrs[field.key]}>{attrs[field.key]}</option>
                                 )}
-                                {field.options?.map((opt) => (
+                                {dynamicOptions.map((opt) => (
                                   <option key={opt} value={opt}>{opt}</option>
                                 ))}
                               </ErpSelect>
@@ -768,6 +892,7 @@ export function MasterCatalogView({
                                   step="any"
                                   list={field.key === 'inkSeries' ? 'jps-catalog-ink-series' : undefined}
                                   required={field.required}
+                                  icon={getSpecFieldIcon(field.key)}
                                   unit={unit}
                                   value={attrs[field.key] || ''}
                                   onChange={(e) => {
@@ -791,83 +916,131 @@ export function MasterCatalogView({
                           </ErpField>
                         );
                       })}
+                    </div>
                   </div>
                 </ErpFormSection>
 
-                {!editingItem && (
+                {!editingItem ? (
                   <ErpFormSection
                     step={3}
+                    compact
                     title={modalCategoryDef.code === 'INK' ? 'Opening / Invoice Stock (Packing × Qty)' : 'Initial Opening Stock (Optional)'}
                     subtitle={
                       modalCategoryDef.code === 'INK'
                         ? 'Enter invoice details & drums (e.g. 20 Kg × 8 Drums = 160 Kg)'
-                        : 'Initial balance will auto-initialize a Store rack lot'
+                        : 'Leave at 0 if onboarding SKU master only — otherwise auto-initializes a Store rack lot'
                     }
                     rightSlot={
                       <div className="flex flex-wrap items-center gap-2">
                         {modalCategoryDef.code === 'INK' && attrs.drumWtKg && Number(nosRolls) > 0 && (
-                          <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-mono font-bold">
+                          <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-mono font-bold">
                             Packing: {attrs.drumWtKg} × {nosRolls} = {(Number(attrs.drumWtKg) * Number(nosRolls)).toFixed(2)}{' '}
                             {attrs.outputUnit || 'KG'}
                           </span>
                         )}
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
-                          Net: {netPreview} {modalCategoryDef.code === 'INK' ? attrs.outputUnit || 'KG' : 'kg'}
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-bold">
+                          Net = {netPreview} {modalCategoryDef.code === 'INK' ? attrs.outputUnit || 'KG' : 'kg'}
                         </span>
                       </div>
                     }
                   >
-                    {modalCategoryDef.code === 'INK' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-1">
-                        <ErpField label="Invoice / Challan No" hint="From Tax Invoice">
+                    <div className="p-3.5 rounded-xl border border-slate-200/90 bg-slate-50/55 space-y-3">
+                      {modalCategoryDef.code === 'INK' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-1">
+                          <ErpField label="Invoice / Challan No" hint="From Tax Invoice">
+                            <ErpInput
+                              type="text"
+                              icon={<Receipt className="w-3.5 h-3.5" />}
+                              value={invoiceNo}
+                              onChange={(e) => setInvoiceNo(e.target.value)}
+                              placeholder="e.g. -RAI/26-27/92202"
+                              className="font-mono uppercase placeholder:normal-case !bg-white"
+                            />
+                          </ErpField>
+                          <ErpField label="Invoice Date">
+                            <ErpInput type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} className="!bg-white" />
+                          </ErpField>
+                          <ErpField label="Packing Preview">
+                            <div className="h-10 px-3 rounded-xl border border-slate-200 bg-white flex items-center text-xs font-mono text-slate-700 shadow-2xs">
+                              {attrs.drumWtKg || '20'} Kg × {nosRolls || '0'} Drums → O/P: {attrs.outputUnit || 'KG'}
+                            </div>
+                          </ErpField>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <ErpField label={modalCategoryDef.code === 'INK' ? 'No. of Drums' : 'Rolls / Nos'}>
                           <ErpInput
-                            type="text"
-                            value={invoiceNo}
-                            onChange={(e) => setInvoiceNo(e.target.value)}
-                            placeholder="e.g. -RAI/26-27/92202"
-                            className="font-mono uppercase"
+                            type="number"
+                            icon={<Boxes className="w-3.5 h-3.5" />}
+                            unit={modalCategoryDef.code === 'INK' ? 'Drums' : 'Nos'}
+                            value={nosRolls}
+                            className="!bg-white font-mono"
+                            onChange={(e) => {
+                              const cnt = e.target.value;
+                              setNosRolls(cnt);
+                              if (modalCategoryDef.code === 'INK' && Number(attrs.drumWtKg) > 0 && Number(cnt) > 0) {
+                                setGrossKg(String(Number((Number(attrs.drumWtKg) * Number(cnt)).toFixed(3))));
+                              }
+                            }}
                           />
                         </ErpField>
-                        <ErpField label="Invoice Date">
-                          <ErpInput type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
+                        <ErpField label={modalCategoryDef.code === 'INK' ? 'Qty / Gross Wt' : 'Gross Kg'}>
+                          <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={grossKg} onChange={(e) => setGrossKg(e.target.value)} className="!bg-white font-mono" />
                         </ErpField>
-                        <ErpField label="Packing Preview">
-                          <div className="h-10 px-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center text-xs font-mono text-slate-700">
-                            {attrs.drumWtKg || '20'} Kg × {nosRolls || '0'} Drums → O/P: {attrs.outputUnit || 'KG'}
-                          </div>
+                        <ErpField label="Core / Tare Kg">
+                          <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={coreKg} onChange={(e) => setCoreKg(e.target.value)} className="!bg-white font-mono" />
+                        </ErpField>
+                        <ErpField label="Length">
+                          <ErpInput type="number" step="0.01" icon={<Ruler className="w-3.5 h-3.5" />} unit="Mtr" value={mtr} onChange={(e) => setMtr(e.target.value)} className="!bg-white font-mono" />
                         </ErpField>
                       </div>
-                    )}
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                      <ErpField label={modalCategoryDef.code === 'INK' ? 'No. of Drums' : 'Rolls / Nos'}>
-                        <ErpInput
-                          type="number"
-                          unit={modalCategoryDef.code === 'INK' ? 'Drums' : 'Nos'}
-                          value={nosRolls}
-                          onChange={(e) => {
-                            const cnt = e.target.value;
-                            setNosRolls(cnt);
-                            if (modalCategoryDef.code === 'INK' && Number(attrs.drumWtKg) > 0 && Number(cnt) > 0) {
-                              setGrossKg(String(Number((Number(attrs.drumWtKg) * Number(cnt)).toFixed(3))));
-                            }
-                          }}
-                        />
-                      </ErpField>
-                      <ErpField label={modalCategoryDef.code === 'INK' ? 'Qty / Gross Wt' : 'Gross Kg'}>
-                        <ErpInput type="number" step="0.001" unit="Kg" value={grossKg} onChange={(e) => setGrossKg(e.target.value)} />
-                      </ErpField>
-                      <ErpField label="Core / Tare Kg">
-                        <ErpInput type="number" step="0.001" unit="Kg" value={coreKg} onChange={(e) => setCoreKg(e.target.value)} />
-                      </ErpField>
-                      <ErpField label="Length">
-                        <ErpInput type="number" step="0.01" unit="Mtr" value={mtr} onChange={(e) => setMtr(e.target.value)} />
-                      </ErpField>
+                    </div>
+                  </ErpFormSection>
+                ) : (
+                  <ErpFormSection
+                    step={3}
+                    compact
+                    title="Opening Stock & Store Ledger Snapshot"
+                    subtitle="Opening stock figures are managed inside Store Inward / Outward"
+                    rightSlot={
+                      editingItem.openingStock?.lockedAt ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+                          <Lock className="w-3 h-3" /> Locked Balance
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600">
+                          Read-only Snapshot
+                        </span>
+                      )
+                    }
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                      {[
+                        { label: 'Rolls / Nos', val: editingItem.openingStock ? String(editingItem.openingStock.nosRolls) : '0' },
+                        { label: 'Gross Kg', val: editingItem.openingStock ? `${Number(editingItem.openingStock.grossKg).toLocaleString()} Kg` : '0 Kg' },
+                        { label: 'Core / Tare', val: editingItem.openingStock ? `${Number(editingItem.openingStock.coreKg).toLocaleString()} Kg` : '0 Kg' },
+                        { label: 'Net Stock', val: editingItem.openingStock ? `${Number(editingItem.openingStock.netKg).toLocaleString()} ${editingItem.baseUom}` : `0 ${editingItem.baseUom}`, highlight: true },
+                        { label: 'Length', val: editingItem.openingStock ? `${Number(editingItem.openingStock.mtr).toLocaleString()} Mtr` : '0 Mtr' },
+                      ].map((stat) => (
+                        <div
+                          key={stat.label}
+                          className={`rounded-xl border px-3 py-2 ${
+                            stat.highlight
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                              : 'bg-slate-50/70 border-slate-200/80 text-slate-800'
+                          }`}
+                        >
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{stat.label}</div>
+                          <div className="font-mono font-bold text-sm mt-0.5 tabular-nums">{stat.val}</div>
+                        </div>
+                      ))}
                     </div>
                   </ErpFormSection>
                 )}
         </ErpFormModal>
-      )}
+        );
+      })()}
 
       {/* Items Table (Fixed Header + Sticky Column Heading + Scrollable Rows + Pagination) */}
       <ErpTableCard
@@ -891,7 +1064,7 @@ export function MasterCatalogView({
             <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
               <th className="py-2.5 px-3 font-semibold">SKU Code</th>
               <th className="py-2.5 px-3 font-semibold">Specification / Name</th>
-              <th className="py-2.5 px-3 font-semibold">Alias / Coded Names</th>
+              <th className="py-2.5 px-3 font-semibold">Alias / Coded Name</th>
               <th className="py-2.5 px-3 font-semibold">Category</th>
               <th className="py-2.5 px-3 font-semibold text-right">Opening Net Kg</th>
               <th className="py-2.5 px-3 font-semibold text-right">Mtr / Nos</th>
@@ -931,25 +1104,7 @@ export function MasterCatalogView({
                             {al}
                           </span>
                         ))}
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(it, true)}
-                            title="Add / Edit Alias"
-                            className="px-1.5 py-0.5 rounded-full border border-dashed border-slate-300 text-[10px] font-semibold text-slate-500 hover:border-indigo-400 hover:text-indigo-700"
-                          >
-                            + Edit
-                          </button>
-                        )}
                       </div>
-                    ) : canEdit ? (
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(it, true)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-dashed border-slate-300 text-[11px] font-medium text-slate-500 hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/50"
-                      >
-                        + Add Alias
-                      </button>
                     ) : (
                       <span className="text-xs text-slate-400">—</span>
                     )}

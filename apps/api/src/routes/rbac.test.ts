@@ -1,7 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createPartySchema, emailPoSchema, receivePoSchema, updatePartySchema } from '@jps/shared';
 import { buildApp } from '../app.js';
+import { resolvePricingForLine } from './purchaseOrders.js';
 import { resolveReportPeriod } from '../lib/stockReport.js';
+import { generatePurchaseOrderPdf } from '../lib/poPdf.js';
+import { getMailStatus } from '../lib/mailer.js';
 
 describe('API Health & Auth Guard', () => {
   it('returns ok on /health', async () => {
@@ -504,6 +508,334 @@ describe('API Health & Auth Guard', () => {
       headers: { authorization: `Bearer ${storeOprToken}` },
     });
     assert.equal(badPeriod.statusCode, 400);
+
+    await app.close();
+  });
+
+  it('supports MANUFACTURER and multi-role VENDOR + MANUFACTURER party payloads & guards', async () => {
+    const dual = createPartySchema.safeParse({
+      name: 'SIEGWERK INDIA PVT LTD',
+      roles: ['VENDOR', 'MANUFACTURER'],
+      gstin: '08AABCS1234K1Z5',
+      pincode: '301707',
+    });
+    assert.equal(dual.success, true);
+
+    const mfgOnly = createPartySchema.safeParse({
+      name: 'DIC INKS MANUFACTURING',
+      roles: ['MANUFACTURER'],
+    });
+    assert.equal(mfgOnly.success, true);
+
+    const patchDual = updatePartySchema.safeParse({
+      roles: ['VENDOR', 'MANUFACTURER'],
+    });
+    assert.equal(patchDual.success, true);
+
+    const emptyRoles = createPartySchema.safeParse({
+      name: 'NO ROLE CO',
+      roles: [],
+    });
+    assert.equal(emptyRoles.success, false);
+
+    const app = await buildApp();
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+    const tier3Token = app.jwt.sign({
+      userId: 'u-opr',
+      empCode: 'OPR001',
+      name: 'Operator',
+      tier: 'TIER_3',
+      departmentId: 'd-store',
+      departmentCode: 'STORE',
+      canViewRates: false,
+    });
+
+    const badRoleFilter = await app.inject({
+      method: 'GET',
+      url: '/api/v1/parties?role=UNKNOWN_ROLE',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(badRoleFilter.statusCode, 400);
+
+    const t3PatchBlocked = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/parties/p1',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: { roles: ['VENDOR', 'MANUFACTURER'] },
+    });
+    assert.equal(t3PatchBlocked.statusCode, 403);
+
+    const badPatchBody = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/parties/p1',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { roles: [] },
+    });
+    assert.equal(badPatchBody.statusCode, 400);
+
+    await app.close();
+  });
+
+  it('preserves manual unitPrice for JPS_DECIDED and leaves BLANK null when allowManualOverride is true', async () => {
+    const jpsDecided = await resolvePricingForLine('item-1', 'supp-1', 'JPS_DECIDED', 240, true);
+    assert.equal(jpsDecided.unitPrice, 240);
+
+    const jpsZero = await resolvePricingForLine('item-1', 'supp-1', 'JPS_DECIDED', 0, true);
+    assert.equal(jpsZero.unitPrice, 0);
+
+    const blankLine = await resolvePricingForLine('item-1', 'supp-1', 'BLANK', 500, true);
+    assert.equal(blankLine.unitPrice, null);
+  });
+
+  it('validates multi-item batch GRN payloads and preserves single-item legacy compatibility', async () => {
+    const item1 = '11111111-1111-4111-8111-111111111111';
+    const item2 = '22222222-2222-4222-8222-222222222222';
+
+    const validBatch = receivePoSchema.safeParse({
+      invoiceDetail: 'INV-9001 / 12-Dec-26',
+      receivedDate: '2026-12-12',
+      remark: 'Gate entry lot',
+      items: [
+        { poItemId: item1, qtyReceived: 2, grossKg: 45, coreKg: 5, rollNo: 'LOT-A1' },
+        { poItemId: item2, qtyReceived: 5, grossKg: 112.5, coreKg: 2.5, remark: 'Clean drums' },
+      ],
+    });
+    assert.equal(validBatch.success, true);
+
+    const legacySingle = receivePoSchema.safeParse({
+      poItemId: item1,
+      invoiceDetail: 'CH-102',
+      qtyReceived: 1,
+      grossKg: 25,
+      coreKg: 2,
+    });
+    assert.equal(legacySingle.success, true);
+
+    const emptyBatch = receivePoSchema.safeParse({
+      invoiceDetail: 'INV-9002',
+      items: [],
+    });
+    assert.equal(emptyBatch.success, false);
+
+    const badWeightBatch = receivePoSchema.safeParse({
+      invoiceDetail: 'INV-9003',
+      items: [
+        { poItemId: item1, qtyReceived: 1, grossKg: 25, coreKg: 2 },
+        { poItemId: item2, qtyReceived: 1, grossKg: 5, coreKg: 5 },
+      ],
+    });
+    assert.equal(badWeightBatch.success, false);
+
+    const app = await buildApp();
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+
+    const apiRejectEmpty = await app.inject({
+      method: 'POST',
+      url: '/api/v1/purchase-orders/po-1/receive',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { invoiceDetail: 'INV-9002', items: [] },
+    });
+    assert.equal(apiRejectEmpty.statusCode, 400);
+
+    const apiRejectBadWeight = await app.inject({
+      method: 'POST',
+      url: '/api/v1/purchase-orders/po-1/receive',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        invoiceDetail: 'INV-9003',
+        items: [{ poItemId: item1, qtyReceived: 2, grossKg: 4, coreKg: 5 }],
+      },
+    });
+    assert.equal(apiRejectBadWeight.statusCode, 400);
+
+    await app.close();
+  });
+
+  it('generates official PO PDFs, validates PO email payloads, and enforces dispatch RBAC', async () => {
+    const validMail = emailPoSchema.safeParse({
+      to: 'sales@sakata.example.com',
+      cc: ['accounts@jps.example.com'],
+      subject: 'PO SAKATA-2612-382',
+      message: 'Please supply on schedule.',
+      autoRelease: true,
+    });
+    assert.equal(validMail.success, true);
+
+    const badMail = emailPoSchema.safeParse({
+      to: 'not-an-email',
+      cc: ['bad-cc'],
+    });
+    assert.equal(badMail.success, false);
+
+    const samplePo = {
+      poNumber: 'SAKATA-2612-382',
+      poDate: '2026-12-12',
+      expectedDeliveryDate: '2026-12-15',
+      concernedDepartment: 'LAMINATION_PRINTING',
+      status: 'RELEASED',
+      gstType: 'INTRA',
+      freightCharges: 0,
+      paymentTerms: '30 Days from GRN',
+      freightTerms: 'FOR Factory Gate',
+      supplier: {
+        name: 'SAKATA INX INDIA',
+        partyCode: 'VND-SAKATA',
+        email: 'sales@sakata.example.com',
+        city: 'Bhiwadi',
+        state: 'Rajasthan',
+        pincode: '301707',
+        gstin: '08AAACS4521D1Z4',
+      },
+      items: [
+        {
+          sNo: 1,
+          descriptionOverride: 'MEDIUM (XGL 0365 PR 24)',
+          hsnCode: '3215',
+          pricingMode: 'JPS_DECIDED',
+          unitPrice: 240,
+          gstRate: 18,
+          orderedQty: 40,
+          uom: 'KG',
+          tolerance: '5%',
+          item: { displayName: 'MEDIUM (XGL 0365 PR 24)' },
+        },
+      ],
+    };
+    const company = {
+      legalName: 'JPS Packaging Pvt. Ltd.',
+      addressLine: 'Plot SP-1',
+      city: 'Bhiwadi',
+      state: 'Rajasthan',
+      pincode: '301707',
+      gstin: '08AABCJ0000A1Z5',
+    };
+
+    const withRates = await generatePurchaseOrderPdf(samplePo, company, { includeRates: true });
+    assert.equal(withRates.filename, 'PO-SAKATA-2612-382.pdf');
+    assert.equal(withRates.buffer.subarray(0, 5).toString('utf8'), '%PDF-');
+    assert.ok(withRates.buffer.length > 1000);
+    assert.equal(withRates.totals.taxableSubtotal, 9600);
+    assert.equal(withRates.totals.grandTotal, 11328);
+
+    const maskedRates = await generatePurchaseOrderPdf(samplePo, company, { includeRates: false });
+    assert.equal(maskedRates.totals.grandTotal, 0);
+
+    const origHost = process.env.SMTP_HOST;
+    const origUser = process.env.SMTP_USER;
+    const origPass = process.env.SMTP_PASS;
+    try {
+      delete process.env.SMTP_HOST;
+      delete process.env.SMTP_USER;
+      delete process.env.SMTP_PASS;
+      assert.equal(getMailStatus().smtpConfigured, false);
+
+      process.env.SMTP_HOST = 'smtp.example.com';
+      process.env.SMTP_USER = 'buyer@example.com';
+      process.env.SMTP_PASS = 'secret';
+      const configured = getMailStatus();
+      assert.equal(configured.smtpConfigured, true);
+      assert.equal(configured.fromAddress, 'buyer@example.com');
+    } finally {
+      if (origHost !== undefined) process.env.SMTP_HOST = origHost;
+      else delete process.env.SMTP_HOST;
+      if (origUser !== undefined) process.env.SMTP_USER = origUser;
+      else delete process.env.SMTP_USER;
+      if (origPass !== undefined) process.env.SMTP_PASS = origPass;
+      else delete process.env.SMTP_PASS;
+    }
+
+    const app = await buildApp();
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+    const tier3Token = app.jwt.sign({
+      userId: 'u-opr',
+      empCode: 'OPR001',
+      name: 'Operator',
+      tier: 'TIER_3',
+      departmentId: 'd-lam',
+      departmentCode: 'LAMINATION_PRINTING',
+      canViewRates: false,
+      allowedModules: ['PROCUREMENT'],
+    });
+    const storeOnlyToken = app.jwt.sign({
+      userId: 'u-store',
+      empCode: 'STR001',
+      name: 'Store Clerk',
+      tier: 'TIER_3',
+      departmentId: 'd-store',
+      departmentCode: 'STORE',
+      canViewRates: false,
+      allowedModules: ['STORE'],
+    });
+
+    const unauthStatus = await app.inject({ method: 'GET', url: '/api/v1/purchase-orders/mail-status' });
+    assert.equal(unauthStatus.statusCode, 401);
+
+    const storeBlocked = await app.inject({
+      method: 'GET',
+      url: '/api/v1/purchase-orders/mail-status',
+      headers: { authorization: `Bearer ${storeOnlyToken}` },
+    });
+    assert.equal(storeBlocked.statusCode, 403);
+
+    const okStatus = await app.inject({
+      method: 'GET',
+      url: '/api/v1/purchase-orders/mail-status',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(okStatus.statusCode, 200);
+
+    const unauthPdf = await app.inject({ method: 'GET', url: '/api/v1/purchase-orders/po-1/pdf' });
+    assert.equal(unauthPdf.statusCode, 401);
+
+    const t3EmailBlocked = await app.inject({
+      method: 'POST',
+      url: '/api/v1/purchase-orders/po-1/email',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: { to: 'sales@sakata.example.com' },
+    });
+    assert.equal(t3EmailBlocked.statusCode, 403);
+
+    const badEmailPayload = await app.inject({
+      method: 'POST',
+      url: '/api/v1/purchase-orders/po-1/email',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { to: 'bad-email' },
+    });
+    assert.equal(badEmailPayload.statusCode, 400);
+
+    if (!process.env.SMTP_HOST) {
+      const noSmtpRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/purchase-orders/po-1/email',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { to: 'sales@sakata.example.com', autoRelease: true },
+      });
+      assert.equal(noSmtpRes.statusCode, 422);
+    }
 
     await app.close();
   });

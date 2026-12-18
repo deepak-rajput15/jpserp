@@ -30,6 +30,7 @@ export async function buildApp() {
   await app.register(cors, {
     origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
     credentials: true,
+    exposedHeaders: ['Content-Disposition'],
   });
   await app.register(authPlugin);
 

@@ -49,7 +49,13 @@ export const updateStaffSchema = z.object({
   resetPassword: z.string().min(6).max(100).optional(),
 });
 
-export const partyRoleSchema = z.enum(['VENDOR', 'CUSTOMER', 'JOBWORKER', 'TRANSPORTER']);
+export const partyRoleSchema = z.enum([
+  'VENDOR',
+  'MANUFACTURER',
+  'CUSTOMER',
+  'JOBWORKER',
+  'TRANSPORTER',
+]);
 
 export const createPartySchema = z.object({
   partyCode: z.string().min(2).max(24).trim().toUpperCase().optional(),
@@ -74,6 +80,28 @@ export const createPartySchema = z.object({
       })
     )
     .default([]),
+});
+
+export const updatePartySchema = z.object({
+  name: z.string().min(2).max(150).trim().optional(),
+  roles: z.array(partyRoleSchema).min(1).optional(),
+  email: z.string().email().optional().or(z.literal('')),
+  gstin: z.string().max(20).trim().optional().or(z.literal('')),
+  pan: z.string().max(15).trim().optional().or(z.literal('')),
+  city: z.string().max(80).trim().optional().or(z.literal('')),
+  state: z.string().max(80).trim().optional().or(z.literal('')),
+  pincode: z.string().max(12).trim().optional().or(z.literal('')),
+  address: z.string().max(300).trim().optional().or(z.literal('')),
+  creditDays: z.number().int().min(0).max(365).optional(),
+  primaryContact: z
+    .object({
+      name: z.string().min(1).max(100),
+      phone: z.string().min(6).max(20),
+      email: z.string().email().optional().or(z.literal('')),
+      designation: z.string().max(60).optional(),
+    })
+    .optional()
+    .nullable(),
 });
 
 export const createLinerSpecSchema = z.object({
@@ -294,15 +322,67 @@ export const approveAmendPoSchema = z.object({
   items: z.array(poLineInputSchema).min(1).optional(),
 });
 
-export const receivePoSchema = z.object({
-  receivedDate: z.string().optional(),
+export const receivePoItemSchema = z.object({
   poItemId: z.string().uuid(),
-  invoiceDetail: z.string().min(1, 'Invoice / Challan detail required').max(150).trim(),
   qtyReceived: z.number().positive('Received qty must be > 0'),
   grossKg: z.number().positive('Gross Kg must be > 0'),
   coreKg: z.number().min(0).default(0),
   rollNo: z.string().max(80).trim().optional().or(z.literal('')),
   remark: z.string().max(200).optional(),
+});
+
+export const receivePoSchema = z
+  .object({
+    receivedDate: z.string().optional(),
+    invoiceDetail: z.string().min(1, 'Invoice / Challan detail required').max(150).trim(),
+    remark: z.string().max(200).optional(),
+    items: z.array(receivePoItemSchema).min(1, 'Select at least one PO line item').optional(),
+    // Legacy single-item payload support
+    poItemId: z.string().uuid().optional(),
+    qtyReceived: z.number().positive('Received qty must be > 0').optional(),
+    grossKg: z.number().positive('Gross Kg must be > 0').optional(),
+    coreKg: z.number().min(0).optional(),
+    rollNo: z.string().max(80).trim().optional().or(z.literal('')),
+  })
+  .superRefine((data, ctx) => {
+    if (data.items && data.items.length > 0) {
+      data.items.forEach((item, idx) => {
+        if (item.grossKg <= (item.coreKg ?? 0)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['items', idx, 'grossKg'],
+            message: 'Gross Kg must be greater than Core Kg',
+          });
+        }
+      });
+      return;
+    }
+    if (!data.poItemId || data.qtyReceived == null || data.grossKg == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: 'Provide at least one item in items[] or single-item GRN fields',
+      });
+      return;
+    }
+    if (data.grossKg <= (data.coreKg ?? 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['grossKg'],
+        message: 'Gross Kg must be greater than Core Kg',
+      });
+    }
+  });
+
+export const emailPoSchema = z.object({
+  to: z.string().trim().email('Valid recipient email required').max(150),
+  cc: z
+    .array(z.string().trim().email('Invalid CC email address').max(150))
+    .max(10)
+    .optional(),
+  subject: z.string().trim().min(1).max(200).optional(),
+  message: z.string().trim().max(2500).optional().or(z.literal('')),
+  autoRelease: z.boolean().optional(),
 });
 
 // ---- MODULE 5: CUTTING, STITCHING, FINISHED BAGS & DISPATCH ----
