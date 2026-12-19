@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { formatRoleTier, hasPermission } from '@jps/shared';
-import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, Edit3, Check } from 'lucide-react';
+import { CATEGORY_BY_CODE, RAW_MATERIAL_CATEGORIES, formatRoleTier, hasPermission } from '@jps/shared';
+import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, Edit3, Check, Package } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
-import { ErpField, ErpFormModal, ErpFormSection, ErpInput } from './erp/ErpFormKit';
+import { ErpField, ErpFormModal, ErpFormSection, ErpInput, ErpSelect } from './erp/ErpFormKit';
 import { ErpPagination, usePagination } from './erp/ErpTableKit';
 
 interface Party {
@@ -10,6 +10,7 @@ interface Party {
   partyCode: string;
   name: string;
   roles: string[];
+  suppliedCategories?: string[];
   gstin: string | null;
   email: string | null;
   address: string | null;
@@ -45,6 +46,7 @@ const PARTY_ROLE_BADGE: Record<string, string> = {
 
 export function PartiesView({ user }: { user: SessionUser }) {
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [rmFilter, setRmFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [parties, setParties] = useState<Party[]>([]);
   const [selected, setSelected] = useState<Party | null>(null);
@@ -58,6 +60,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
   const [name, setName] = useState('');
   const [partyCode, setPartyCode] = useState('');
   const [roles, setRoles] = useState<string[]>(['VENDOR']);
+  const [suppliedCategories, setSuppliedCategories] = useState<string[]>([]);
   const [gstin, setGstin] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
@@ -100,6 +103,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
     setName('');
     setPartyCode('');
     setRoles(roleFilter !== 'ALL' ? [roleFilter] : ['VENDOR']);
+    setSuppliedCategories(rmFilter !== 'ALL' ? [rmFilter] : []);
     setGstin('');
     setEmail('');
     setAddress('');
@@ -119,6 +123,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
     setName(p.name);
     setPartyCode(p.partyCode);
     setRoles(p.roles.length > 0 ? p.roles : ['VENDOR']);
+    setSuppliedCategories(p.suppliedCategories ?? []);
     setGstin(p.gstin || '');
     setEmail(p.email || '');
     setAddress(p.address || '');
@@ -135,6 +140,8 @@ export function PartiesView({ user }: { user: SessionUser }) {
     e.preventDefault();
     setModalError('');
     setSubmitting(true);
+    const canSupply = roles.includes('VENDOR') || roles.includes('MANUFACTURER');
+    const cleanCategories = canSupply ? suppliedCategories : [];
     try {
       if (editingParty) {
         const res = await apiFetch<{ party: Party }>(`/api/v1/parties/${editingParty.id}`, {
@@ -142,6 +149,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
           body: JSON.stringify({
             name,
             roles,
+            suppliedCategories: cleanCategories,
             gstin,
             email,
             address,
@@ -169,6 +177,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
             name,
             partyCode: partyCode.trim() || undefined,
             roles,
+            suppliedCategories: cleanCategories,
             gstin,
             email,
             address,
@@ -217,32 +226,49 @@ export function PartiesView({ user }: { user: SessionUser }) {
     setRoles((prev) => (prev.includes(r) ? (prev.length > 1 ? prev.filter((x) => x !== r) : prev) : [...prev, r]));
   }
 
+  function toggleSuppliedCategory(code: string) {
+    setSuppliedCategories((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  }
+
+  const formatCatBadge = (code: string) => {
+    const cat = CATEGORY_BY_CODE.get(code);
+    return cat ? cat.name : code;
+  };
+
+  const canSupplyMaterial = roles.includes('VENDOR') || roles.includes('MANUFACTURER');
+
   const qLower = searchQuery.trim().toLowerCase();
-  const visibleParties = qLower
-    ? parties.filter((p) => {
-        const hay = [
-          p.name,
-          p.partyCode,
-          p.city,
-          p.state,
-          p.pincode,
-          p.gstin,
-          p.email,
-          p.address,
-          ...p.contacts.map((c) => `${c.name} ${c.phone} ${c.email || ''}`),
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(qLower);
-      })
-    : parties;
+  const visibleParties = parties.filter((p) => {
+    if (rmFilter !== 'ALL' && !(p.suppliedCategories ?? []).includes(rmFilter)) {
+      return false;
+    }
+    if (!qLower) return true;
+    const catLabels = (p.suppliedCategories ?? []).map((c) => formatCatBadge(c));
+    const hay = [
+      p.name,
+      p.partyCode,
+      p.city,
+      p.state,
+      p.pincode,
+      p.gstin,
+      p.email,
+      p.address,
+      ...catLabels,
+      ...p.contacts.map((c) => `${c.name} ${c.phone} ${c.email || ''}`),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(qLower);
+  });
   const partiesPagination = usePagination(visibleParties, 12);
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-4">
-      <div className="shrink-0 bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
+    <div className="h-full min-h-0 flex flex-col gap-3">
+      <div className="shrink-0 bg-white rounded-xl border border-slate-200 px-3 py-2.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           {['ALL', ...PARTY_ROLES].map((r) => (
             <button
               key={r}
@@ -250,7 +276,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
                 setRoleFilter(r);
                 partiesPagination.resetPage();
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 roleFilter === r ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
@@ -258,8 +284,24 @@ export function PartiesView({ user }: { user: SessionUser }) {
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+          <ErpSelect
+            uiSize="sm"
+            value={rmFilter}
+            onChange={(e) => {
+              setRmFilter(e.target.value);
+              partiesPagination.resetPage();
+            }}
+            wrapperClassName="w-[152px] shrink-0"
+          >
+            <option value="ALL">All Raw Materials</option>
+            {RAW_MATERIAL_CATEGORIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name}
+              </option>
+            ))}
+          </ErpSelect>
+          <div className="relative w-44 xl:w-52 shrink-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -268,17 +310,18 @@ export function PartiesView({ user }: { user: SessionUser }) {
                 setSearchQuery(e.target.value);
                 partiesPagination.resetPage();
               }}
-              placeholder="Search name, code, city, PIN, GST..."
-              className="h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs w-60 focus:outline-none focus:border-indigo-500 focus:bg-white"
+              placeholder="Search party, GST, RM..."
+              className="h-8 pl-8 pr-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs w-full focus:outline-none focus:border-indigo-500 focus:bg-white"
             />
           </div>
           {canCreate && (
             <button
               onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer"
+              title="Onboard Vendor / Manufacturer / Party"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              Onboard Vendor / Mfg / Party
+              <Plus className="w-3.5 h-3.5" />
+              Onboard Party
             </button>
           )}
         </div>
@@ -334,6 +377,23 @@ export function PartiesView({ user }: { user: SessionUser }) {
                         </span>
                       )}
                     </div>
+                    {(p.suppliedCategories?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {p.suppliedCategories!.slice(0, 3).map((code) => (
+                          <span
+                            key={code}
+                            className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200/80 text-[10px] font-medium text-emerald-800"
+                          >
+                            {formatCatBadge(code)}
+                          </span>
+                        ))}
+                        {p.suppliedCategories!.length > 3 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[10px] font-semibold text-slate-600">
+                            +{p.suppliedCategories!.length - 3} RM
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="mt-2.5 space-y-0.5 text-[11px] text-slate-500">
                       {loc && <div className="truncate">{loc}</div>}
                       {p.gstin && <div className="font-mono text-slate-600">GSTIN: {p.gstin}</div>}
@@ -406,6 +466,42 @@ export function PartiesView({ user }: { user: SessionUser }) {
                   </div>
                 )}
               </div>
+
+              {(selected.roles.includes('VENDOR') || selected.roles.includes('MANUFACTURER')) && (
+                <div className="space-y-1.5 bg-emerald-50/50 border border-emerald-200/70 rounded-xl p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-emerald-600" />
+                      Raw Materials Supplied ({selected.suppliedCategories?.length ?? 0})
+                    </div>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(selected)}
+                        className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      >
+                        {(selected.suppliedCategories?.length ?? 0) > 0 ? 'Update RM' : '+ Assign RM'}
+                      </button>
+                    )}
+                  </div>
+                  {(selected.suppliedCategories?.length ?? 0) > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {selected.suppliedCategories!.map((code) => (
+                        <span
+                          key={code}
+                          className="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-[11px] font-medium text-emerald-800"
+                        >
+                          {formatCatBadge(code)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500">
+                      No raw material categories linked yet.
+                    </div>
+                  )}
+                </div>
+              )}
 
               {selected.contacts.length > 0 && (
                 <div className="space-y-1.5">
@@ -566,6 +662,62 @@ export function PartiesView({ user }: { user: SessionUser }) {
                 })}
               </div>
             </ErpField>
+
+            {canSupplyMaterial && (
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
+                      Raw Materials Supplied (Multi-Select)
+                    </div>
+                    <p className="text-[11px] text-emerald-800/80">
+                      Select one or more raw materials this Vendor / Manufacturer supplies
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-[10.5px] font-semibold text-emerald-700">
+                      {suppliedCategories.length} Selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSuppliedCategories(RAW_MATERIAL_CATEGORIES.map((c) => c.code))}
+                      className="px-2 py-0.5 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 text-[10.5px] font-semibold text-emerald-700 cursor-pointer"
+                    >
+                      All RM
+                    </button>
+                    {suppliedCategories.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSuppliedCategories([])}
+                        className="px-2 py-0.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[10.5px] font-semibold text-slate-600 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {RAW_MATERIAL_CATEGORIES.map((c) => {
+                    const active = suppliedCategories.includes(c.code);
+                    return (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => toggleSuppliedCategory(c.code)}
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white border-emerald-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50'
+                        }`}
+                      >
+                        {active && <Check className="w-3 h-3 shrink-0" />}
+                        <span>{c.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <ErpField label="GSTIN">
                 <ErpInput type="text" value={gstin} onChange={(e) => setGstin(e.target.value)} placeholder="24AABCU9603R1ZM" className="uppercase font-mono" />

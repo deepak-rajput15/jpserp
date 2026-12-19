@@ -242,11 +242,12 @@ model OpeningStock {
 }
 
 model Party {
-  id          String           @id @default(uuid())
-  partyCode   String           @unique @map("party_code")
-  name        String
-  roles       PartyRole[]
-  email       String?
+  id                 String           @id @default(uuid())
+  partyCode          String           @unique @map("party_code")
+  name               String
+  roles              PartyRole[]
+  suppliedCategories String[]         @default([]) @map("supplied_categories")
+  email              String?
   gstin       String?
   pan         String?
   city        String?

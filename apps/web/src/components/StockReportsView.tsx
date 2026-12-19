@@ -669,7 +669,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
               <option value="ALL">All 21 KEY Categories</option>
               {KEY_CATEGORIES.filter((c) => group === 'ALL' || c.group === group).map((c) => (
                 <option key={c.code} value={c.code}>
-                  #{c.keyNumber} {c.name}
+                  {c.name}
                 </option>
               ))}
             </ErpSelect>
@@ -905,7 +905,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                     </td>
                     <td className="py-1.5 px-2.5 text-slate-600 whitespace-nowrap">
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium">
-                        #{r.keyNumber} {r.categoryName}
+                        {r.categoryName}
                       </span>
                     </td>
                     <td className="py-1.5 px-2.5 text-right font-mono font-semibold text-indigo-800 whitespace-nowrap tabular-nums">
@@ -1057,9 +1057,6 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 return (
                   <tr key={c.categoryCode} className="hover:bg-slate-50">
                     <td className="py-1.5 px-2.5 font-semibold text-slate-900">
-                      <span className="font-mono text-indigo-700 mr-1.5">
-                        #{String(c.keyNumber).padStart(2, '0')}
-                      </span>
                       {c.categoryName}
                       <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-500">
                         {c.categoryGroup.replace('_', ' ')}

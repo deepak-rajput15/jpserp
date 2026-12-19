@@ -55,7 +55,7 @@ export function DashboardCharts({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Top Unlam Fabric Stock (Net Kg)</h3>
-            <p className="text-xs text-slate-500">Highest 8 fabric specs from 91,239 kg opening inventory</p>
+            <p className="text-xs text-slate-500">Highest 8 fabric specs by live Store stock</p>
           </div>
           <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-xs font-semibold">Live SQL</span>
         </div>
@@ -99,7 +99,7 @@ export function DashboardCharts({
         <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Catalog Mix by Category Group</h3>
-            <p className="text-xs text-slate-500">443 total items split across RM, WIP &amp; FG</p>
+            <p className="text-xs text-slate-500">{rmCount + wipCount + fgCount} total items split across RM, WIP &amp; FG</p>
           </div>
           <div className="flex flex-col sm:flex-row items-center gap-6">
             <div className="relative w-32 h-32 shrink-0">
@@ -186,7 +186,9 @@ export function DashboardCharts({
       <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900">Ink Inventory by Manufacturer</h3>
-          <p className="text-xs text-slate-500">3,726 kg across SAKATA, UFLEX, TOYO &amp; HTI</p>
+          <p className="text-xs text-slate-500">
+            {Math.round(charts.inkByMfd.reduce((a, b) => a + b.netKg, 0)).toLocaleString()} kg live stock across ink brands
+          </p>
         </div>
         <div className="space-y-2.5">
           {charts.inkByMfd.map((k) => {

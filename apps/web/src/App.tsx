@@ -65,9 +65,9 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   settings: { title: 'Company Profile & PO Settings', subtitle: 'Buyer Bill-To / Ship-To Address, GSTIN & Default PO Terms' },
 };
 
-// Set to false after client demo to re-enable Overview, Production, Dispatch, Helpdesk & Admin
+// Set to false after client demo to re-enable Production, Dispatch, Helpdesk & Admin
 const DEMO_ONLY_MASTERS_AND_PROCUREMENT = true;
-const DEMO_ENABLED_TABS = new Set<ActiveTab>(['masters', 'parties', 'po', 'inventory', 'reports']);
+const DEMO_ENABLED_TABS = new Set<ActiveTab>(['dashboard', 'masters', 'parties', 'po', 'inventory', 'reports']);
 
 function isTabEnabledForDemo(tab: ActiveTab): boolean {
   return !DEMO_ONLY_MASTERS_AND_PROCUREMENT || DEMO_ENABLED_TABS.has(tab);
@@ -105,6 +105,7 @@ function isTabAllowed(tab: ActiveTab, user: SessionUser): boolean {
 
 function getLandingTab(user: SessionUser): ActiveTab {
   if (DEMO_ONLY_MASTERS_AND_PROCUREMENT) {
+    if (hasModuleAccess(user, 'OVERVIEW')) return 'dashboard';
     if (hasModuleAccess(user, 'MASTERS')) return 'masters';
     if (hasModuleAccess(user, 'PROCUREMENT')) return 'po';
     if (hasModuleAccess(user, 'STORE')) return 'inventory';

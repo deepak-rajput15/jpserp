@@ -5,29 +5,43 @@ import {
   partyRoleSchema,
   updatePartySchema,
   upsertVendorRateSchema,
+  vendorCategoryCodeSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+
+function normalizeSuppliedCategories(roles: readonly string[], codes?: readonly string[]): string[] {
+  const canSupply = roles.includes('VENDOR') || roles.includes('MANUFACTURER');
+  if (!canSupply) return [];
+  return Array.from(new Set(codes ?? []));
+}
 
 export async function partyRoutes(app: FastifyInstance) {
   app.get(
     '/api/v1/parties',
     { preHandler: [app.authenticate, requirePermission('PARTY_READ')] },
     async (request, reply) => {
-      const { role, q } = request.query as {
+      const { role, categoryCode, q } = request.query as {
         role?: 'VENDOR' | 'MANUFACTURER' | 'CUSTOMER' | 'JOBWORKER' | 'TRANSPORTER';
+        categoryCode?: string;
         q?: string;
       };
       const validRole = role ? partyRoleSchema.safeParse(role) : null;
       if (role && !validRole?.success) {
         return reply.status(400).send({ error: 'Invalid role filter' });
       }
+      const validCat =
+        categoryCode && categoryCode !== 'ALL' ? vendorCategoryCodeSchema.safeParse(categoryCode) : null;
+      if (categoryCode && categoryCode !== 'ALL' && !validCat?.success) {
+        return reply.status(400).send({ error: 'Invalid raw material category filter' });
+      }
 
       const parties = await prisma.party.findMany({
         where: {
           isActive: true,
           ...(validRole?.success ? { roles: { has: validRole.data } } : {}),
+          ...(validCat?.success ? { suppliedCategories: { has: validCat.data } } : {}),
           ...(q
             ? {
                 OR: [
@@ -63,6 +77,7 @@ export async function partyRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
+      const suppliedCategories = normalizeSuppliedCategories(d.roles, d.suppliedCategories);
       const autoPrefix =
         d.roles.length === 1 && d.roles[0] === 'MANUFACTURER'
           ? 'MFG'
@@ -96,6 +111,7 @@ export async function partyRoutes(app: FastifyInstance) {
           partyCode,
           name: d.name.toUpperCase(),
           roles: d.roles,
+          suppliedCategories,
           email: d.email || null,
           gstin: d.gstin || null,
           pan: d.pan || null,
@@ -122,7 +138,12 @@ export async function partyRoutes(app: FastifyInstance) {
         action: 'PARTY_CREATE',
         entityType: 'PARTY',
         entityId: created.id,
-        after: { partyCode: created.partyCode, name: created.name, roles: created.roles },
+        after: {
+          partyCode: created.partyCode,
+          name: created.name,
+          roles: created.roles,
+          suppliedCategories: created.suppliedCategories,
+        },
       });
 
       return reply.status(201).send({ party: created });
@@ -148,6 +169,15 @@ export async function partyRoutes(app: FastifyInstance) {
       }
 
       const d = parsed.data;
+      const effectiveRoles = d.roles ?? existing.roles;
+      const canSupply = effectiveRoles.includes('VENDOR') || effectiveRoles.includes('MANUFACTURER');
+      const nextSuppliedCategories =
+        !canSupply
+          ? []
+          : d.suppliedCategories !== undefined
+            ? normalizeSuppliedCategories(effectiveRoles, d.suppliedCategories)
+            : undefined;
+
       const updated = await prisma.$transaction(async (tx) => {
         if (d.primaryContact) {
           const primary = existing.contacts.find((c) => c.isPrimary) || existing.contacts[0];
@@ -181,6 +211,7 @@ export async function partyRoutes(app: FastifyInstance) {
           data: {
             ...(d.name !== undefined ? { name: d.name.toUpperCase() } : {}),
             ...(d.roles !== undefined ? { roles: d.roles } : {}),
+            ...(nextSuppliedCategories !== undefined ? { suppliedCategories: nextSuppliedCategories } : {}),
             ...(d.email !== undefined ? { email: d.email || null } : {}),
             ...(d.gstin !== undefined ? { gstin: d.gstin || null } : {}),
             ...(d.pan !== undefined ? { pan: d.pan || null } : {}),
@@ -190,7 +221,13 @@ export async function partyRoutes(app: FastifyInstance) {
             ...(d.address !== undefined ? { address: d.address || null } : {}),
             ...(d.creditDays !== undefined ? { creditDays: d.creditDays } : {}),
           },
-          include: { contacts: true, linerSpecs: true },
+          include: {
+            contacts: true,
+            linerSpecs: { orderBy: { sizeLabel: 'asc' } },
+            vendorRates: {
+              include: { item: { select: { id: true, skuCode: true, displayName: true } } },
+            },
+          },
         });
       });
 
@@ -199,11 +236,21 @@ export async function partyRoutes(app: FastifyInstance) {
         action: 'PARTY_UPDATE',
         entityType: 'PARTY',
         entityId: id,
-        before: { name: existing.name, roles: existing.roles, gstin: existing.gstin },
-        after: { name: updated.name, roles: updated.roles, gstin: updated.gstin },
+        before: {
+          name: existing.name,
+          roles: existing.roles,
+          suppliedCategories: existing.suppliedCategories,
+          gstin: existing.gstin,
+        },
+        after: {
+          name: updated.name,
+          roles: updated.roles,
+          suppliedCategories: updated.suppliedCategories,
+          gstin: updated.gstin,
+        },
       });
 
-      return { party: updated };
+      return replyWithRateMask(reply, request.user, { party: updated });
     }
   );
 

@@ -3,6 +3,7 @@ export type CategoryGroup = 'RM' | 'WIP' | 'FG';
 export const CATEGORY_FIELD_UNITS: Record<string, string> = {
   sizeMm: 'mm',
   micron: 'μm',
+  density: 'g/cc',
   gsm: 'GSM',
   gmsPerMtr: 'g/m',
   solids: '%',
@@ -54,6 +55,7 @@ export const KEY_CATEGORIES: CategoryDefinition[] = [
       { key: 'filmType', label: 'Film Type', type: 'select', required: true, options: ['PET', 'MATT BOPP', 'GLOSSY BOPP', 'METAL BOPP', 'WINDOW BOPP', 'HOLOGRAPH'] },
       { key: 'sizeMm', label: 'Size (mm)', type: 'number', required: true, placeholder: '670' },
       { key: 'micron', label: 'Micron', type: 'number', placeholder: '18' },
+      { key: 'density', label: 'Density', type: 'number', placeholder: '0.91' },
       { key: 'gsm', label: 'GSM', type: 'number', placeholder: '16.5' },
       { key: 'gmsPerMtr', label: 'Gms / Mtr', type: 'number', placeholder: '11.05' },
     ],
@@ -348,3 +350,99 @@ export const KEY_CATEGORIES: CategoryDefinition[] = [
 ];
 
 export const CATEGORY_BY_CODE = new Map(KEY_CATEGORIES.map((c) => [c.code, c]));
+
+export const RAW_MATERIAL_CATEGORIES = KEY_CATEGORIES.filter(
+  (c) => c.group === 'RM' || c.code === 'UNLAM_FABRIC_PURCHASE'
+);
+
+export const RM_SUBTYPE_FIELD_KEY: Record<string, string> = {
+  PLASTIC_FILM: 'filmType',
+  INK: 'inkType',
+  PLASTIC_GRANULES: 'polymer',
+  LINER: 'material',
+  PAPER: 'colour',
+};
+
+export interface CategorySubTypeConfig {
+  categoryCode: string;
+  catName: string;
+  fieldKey: string;
+  label: string;
+  options: string[];
+}
+
+export function getCategorySubTypeConfig(categoryCode: string): CategorySubTypeConfig | null {
+  if (!categoryCode || categoryCode === 'ALL') return null;
+  const cat = CATEGORY_BY_CODE.get(categoryCode);
+  const fieldKey = RM_SUBTYPE_FIELD_KEY[categoryCode];
+  if (!cat || !fieldKey) return null;
+  const field = cat.fields.find((f) => f.key === fieldKey);
+  if (!field || !field.options?.length) return null;
+  return {
+    categoryCode,
+    catName: cat.name,
+    fieldKey,
+    label: field.label,
+    options: field.options,
+  };
+}
+
+export function matchesCategorySubType(
+  attributes: Record<string, unknown> | null | undefined,
+  categoryCode: string,
+  fieldKey: string,
+  targetVal: string
+): boolean {
+  const raw = String(attributes?.[fieldKey] ?? '').trim().toUpperCase();
+  const needle = targetVal.trim().toUpperCase();
+  if (!raw) return false;
+  if (raw === needle) return true;
+  if (categoryCode === 'INK' && fieldKey === 'inkType') {
+    if (needle === 'NON ARSR') return raw.includes('NON ARSR') || raw.includes('NON-ARSR');
+    if (needle === 'ARSR') return raw.includes('ARSR') && !raw.includes('NON ARSR') && !raw.includes('NON-ARSR');
+    if (needle === 'EXTRULAM') return raw.includes('EXTRULAM') && !raw.includes('NON ARSR') && !raw.includes('NON-ARSR');
+  }
+  return false;
+}
+
+/** Computes Plastic Film GSM = Micron × Density. */
+export function calcPlasticFilmGsm(micron: number, density: number): number | null {
+  if (!Number.isFinite(micron) || !Number.isFinite(density) || micron <= 0 || density <= 0) {
+    return null;
+  }
+  return Number((micron * density).toFixed(3));
+}
+
+/** Computes Plastic Film Gms/Mtr = (GSM / 1000) × Size (mm). */
+export function calcPlasticFilmGmsPerMtr(gsm: number, sizeMm: number): number | null {
+  if (!Number.isFinite(gsm) || !Number.isFinite(sizeMm) || gsm <= 0 || sizeMm <= 0) {
+    return null;
+  }
+  return Number(((gsm / 1000) * sizeMm).toFixed(3));
+}
+
+/** Fills missing (or force-recomputed) GSM & Gms/Mtr on PLASTIC_FILM attributes. */
+export function applyPlasticFilmMetrics(
+  attributes: Record<string, string | number | boolean | null>,
+  forceRecalculate = false
+): Record<string, string | number | boolean | null> {
+  const next = { ...attributes };
+  const micron = Number(next.micron);
+  const density = Number(next.density);
+  const sizeMm = Number(next.sizeMm);
+  const existingGsm = Number(next.gsm);
+
+  const computedGsm = calcPlasticFilmGsm(micron, density);
+  if (computedGsm !== null && (forceRecalculate || !(existingGsm > 0))) {
+    next.gsm = computedGsm;
+  }
+
+  const activeGsm = Number(next.gsm);
+  const existingGmsPerMtr = Number(next.gmsPerMtr);
+  const computedGmsPerMtr = calcPlasticFilmGmsPerMtr(activeGsm, sizeMm);
+  if (computedGmsPerMtr !== null && (forceRecalculate || !(existingGmsPerMtr > 0))) {
+    next.gmsPerMtr = computedGmsPerMtr;
+  }
+
+  return next;
+}

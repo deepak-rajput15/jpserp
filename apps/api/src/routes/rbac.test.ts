@@ -839,4 +839,58 @@ describe('API Health & Auth Guard', () => {
 
     await app.close();
   });
+
+  it('validates multi-RM suppliedCategories on parties and guards categoryCode filter', async () => {
+    const validMultiRm = createPartySchema.safeParse({
+      name: 'SAKATA INX',
+      roles: ['VENDOR', 'MANUFACTURER'],
+      suppliedCategories: ['INK', 'SOLVENT', 'PLASTIC_FILM'],
+    });
+    assert.equal(validMultiRm.success, true);
+
+    const invalidRm = createPartySchema.safeParse({
+      name: 'BAD RM VENDOR',
+      roles: ['VENDOR'],
+      suppliedCategories: ['NON_EXISTENT_RM'],
+    });
+    assert.equal(invalidRm.success, false);
+
+    const validPatchRm = updatePartySchema.safeParse({
+      suppliedCategories: ['PLASTIC_GRANULES', 'LINER'],
+    });
+    assert.equal(validPatchRm.success, true);
+
+    const invalidPatchRm = updatePartySchema.safeParse({
+      suppliedCategories: ['UNKNOWN_CODE'],
+    });
+    assert.equal(invalidPatchRm.success, false);
+
+    const app = await buildApp();
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+
+    const badCatQuery = await app.inject({
+      method: 'GET',
+      url: '/api/v1/parties?role=VENDOR&categoryCode=FAKE_RM',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(badCatQuery.statusCode, 400);
+
+    const badPatchPayload = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/parties/p1',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { suppliedCategories: ['FAKE_RM'] },
+    });
+    assert.equal(badPatchPayload.statusCode, 400);
+
+    await app.close();
+  });
 });

@@ -37,7 +37,7 @@ const KPI_CARDS = [
   },
   {
     key: 'netKg',
-    label: 'Opening Net Stock',
+    label: 'Live Net Stock',
     icon: Scale,
     cardCls:
       'bg-gradient-to-br from-emerald-600 via-teal-500 to-cyan-600 text-white shadow-md shadow-emerald-500/20',
@@ -158,7 +158,7 @@ export function DashboardView({ onOpenCategory }: { onOpenCategory: (code: strin
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {KPI_CARDS.map((card) => {
           const Icon = card.icon;
@@ -208,7 +208,7 @@ export function DashboardView({ onOpenCategory }: { onOpenCategory: (code: strin
                     >
                       <div className="flex items-center justify-between text-xs font-mono">
                         <span className={`px-2 py-0.5 rounded-md border font-bold ${palette.keyBadge}`}>
-                          #{String(cat.keyNumber).padStart(2, '0')}
+                          {cat.group}
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-white/80 text-slate-600 font-semibold text-[11px] shadow-2xs">
                           {cat.itemCount} items
@@ -220,7 +220,7 @@ export function DashboardView({ onOpenCategory }: { onOpenCategory: (code: strin
                           cat.netKg > 0 ? palette.stockText : 'text-slate-500 font-normal'
                         }`}
                       >
-                        {cat.netKg > 0 ? `${cat.netKg.toLocaleString()} kg net` : 'No opening stock'}
+                        {cat.netKg > 0 ? `${cat.netKg.toLocaleString()} kg net` : 'No live stock'}
                       </div>
                     </button>
                   );

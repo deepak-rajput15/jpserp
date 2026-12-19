@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CATEGORY_BY_CODE,
   DEPARTMENT_LABELS,
   hasPermission,
   type DepartmentCode,
@@ -157,6 +158,7 @@ interface SupplierOption {
   id: string;
   name: string;
   partyCode: string;
+  suppliedCategories?: string[];
   email: string | null;
   address: string | null;
   city: string | null;
@@ -1095,7 +1097,13 @@ export function PurchaseOrdersView({
   const supplierOptions = suppliers.map((s) => {
     const primary = s.contacts?.find((c) => c.isPrimary) || s.contacts?.[0];
     const loc = [s.city, s.pincode].filter(Boolean).join(' - ');
-    const subParts = [s.partyCode, loc, s.gstin, primary?.phone].filter(Boolean);
+    const rmNames = (s.suppliedCategories ?? [])
+      .map((code) => {
+        const c = CATEGORY_BY_CODE.get(code);
+        return c ? c.name : code;
+      })
+      .join(', ');
+    const subParts = [s.partyCode, rmNames ? `RM: ${rmNames}` : null, loc, s.gstin, primary?.phone].filter(Boolean);
     return {
       value: s.id,
       label: s.name,
@@ -1651,6 +1659,18 @@ export function PurchaseOrdersView({
                       <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
                         {gstType === 'INTRA' ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST)'}
                       </span>
+                      {(selectedSupplier.suppliedCategories?.length ?? 0) > 0 &&
+                        selectedSupplier.suppliedCategories!.map((code) => {
+                          const cat = CATEGORY_BY_CODE.get(code);
+                          return (
+                            <span
+                              key={code}
+                              className="px-2 py-0.5 rounded-full bg-violet-50 border border-violet-200 text-[10px] font-semibold text-violet-700"
+                            >
+                              {cat ? cat.name : code}
+                            </span>
+                          );
+                        })}
                     </div>
                     <button
                       type="button"

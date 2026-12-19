@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CATEGORY_BY_CODE } from './categories.js';
 
 export const roleTierSchema = z.enum(['TIER_1', 'TIER_2', 'TIER_3']);
 export const departmentCodeSchema = z.enum([
@@ -57,10 +58,18 @@ export const partyRoleSchema = z.enum([
   'TRANSPORTER',
 ]);
 
+export const vendorCategoryCodeSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(60)
+  .refine((code) => CATEGORY_BY_CODE.has(code), { message: 'Unknown raw material category code' });
+
 export const createPartySchema = z.object({
   partyCode: z.string().min(2).max(24).trim().toUpperCase().optional(),
   name: z.string().min(2).max(150).trim(),
   roles: z.array(partyRoleSchema).min(1),
+  suppliedCategories: z.array(vendorCategoryCodeSchema).max(25).optional().default([]),
   email: z.string().email().optional().or(z.literal('')),
   gstin: z.string().max(20).trim().optional().or(z.literal('')),
   pan: z.string().max(15).trim().optional().or(z.literal('')),
@@ -85,6 +94,7 @@ export const createPartySchema = z.object({
 export const updatePartySchema = z.object({
   name: z.string().min(2).max(150).trim().optional(),
   roles: z.array(partyRoleSchema).min(1).optional(),
+  suppliedCategories: z.array(vendorCategoryCodeSchema).max(25).optional(),
   email: z.string().email().optional().or(z.literal('')),
   gstin: z.string().max(20).trim().optional().or(z.literal('')),
   pan: z.string().max(15).trim().optional().or(z.literal('')),

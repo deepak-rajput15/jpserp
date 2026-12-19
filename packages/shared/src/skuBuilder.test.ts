@@ -13,6 +13,13 @@ import {
   hasPermission,
   sanitizeRates,
 } from './rbac.js';
+import {
+  applyPlasticFilmMetrics,
+  calcPlasticFilmGmsPerMtr,
+  calcPlasticFilmGsm,
+  getCategorySubTypeConfig,
+  matchesCategorySubType,
+} from './categories.js';
 
 describe('DEFINE SKU Builder', () => {
   it('builds BF-PWL-TSS accurately', () => {
@@ -98,5 +105,40 @@ describe('3-Tier RBAC & Rate Masking', () => {
     assert.equal(sanitized.attributes.presentPrice, null);
     assert.equal(sanitized.remainingNetKg, '60.500');
     assert.equal(sanitized.createdAt, createdAt);
+  });
+});
+
+describe('RM Sub-Category Helpers', () => {
+  it('resolves RM sub-type options and accurately matches film, ink, and paper attributes', () => {
+    const filmCfg = getCategorySubTypeConfig('PLASTIC_FILM');
+    assert.ok(filmCfg);
+    assert.equal(filmCfg.fieldKey, 'filmType');
+    assert.equal(filmCfg.options.includes('PET'), true);
+
+    assert.equal(getCategorySubTypeConfig('SOLVENT'), null);
+
+    assert.equal(matchesCategorySubType({ filmType: 'PET' }, 'PLASTIC_FILM', 'filmType', 'PET'), true);
+    assert.equal(matchesCategorySubType({ inkType: 'FLEXTRUSION ARSR' }, 'INK', 'inkType', 'ARSR'), true);
+    assert.equal(matchesCategorySubType({ inkType: 'GR EXTRULAM NON ARSR' }, 'INK', 'inkType', 'ARSR'), false);
+    assert.equal(matchesCategorySubType({ inkType: 'GR EXTRULAM NON ARSR' }, 'INK', 'inkType', 'NON ARSR'), true);
+  });
+});
+
+describe('Plastic Film Metric Formulas', () => {
+  it('computes GSM = Micron * Density and Gms/Mtr = (GSM / 1000) * Size(mm)', () => {
+    const gsm = calcPlasticFilmGsm(18, 0.91);
+    assert.equal(gsm, 16.38);
+    assert.equal(calcPlasticFilmGmsPerMtr(gsm!, 670), 10.975);
+
+    const petGsm = calcPlasticFilmGsm(12, 1.4);
+    assert.equal(petGsm, 16.8);
+    assert.equal(calcPlasticFilmGmsPerMtr(petGsm!, 800), 13.44);
+
+    assert.equal(calcPlasticFilmGsm(0, 0.91), null);
+    assert.equal(calcPlasticFilmGmsPerMtr(16.5, 0), null);
+
+    const enriched = applyPlasticFilmMetrics({ filmType: 'PET', sizeMm: 670, micron: 12, density: 1.4 });
+    assert.equal(enriched.gsm, 16.8);
+    assert.equal(enriched.gmsPerMtr, 11.256);
   });
 });

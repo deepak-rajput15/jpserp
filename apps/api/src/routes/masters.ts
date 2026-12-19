@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   CATEGORY_BY_CODE,
   KEY_CATEGORIES,
+  applyPlasticFilmMetrics,
   buildDefineSku,
   buildUnlamFabricSku,
   canUserViewRates,
@@ -161,13 +162,15 @@ export async function masterRoutes(app: FastifyInstance) {
       }
 
       const aliases = normalizeAliases(d.aliases);
+      const finalAttributes =
+        d.categoryCode === 'PLASTIC_FILM' ? applyPlasticFilmMetrics(d.attributes) : d.attributes;
       const canRates = canUserViewRates(request.user);
       const resolvedVendorId = d.vendorId || d.openingStock?.vendorId || null;
       const rateNum =
         canRates && d.openingStock?.ratePerKg != null
           ? Number(d.openingStock.ratePerKg)
-          : canRates && d.attributes?.presentPrice != null && d.attributes.presentPrice !== ''
-            ? Number(d.attributes.presentPrice)
+          : canRates && finalAttributes?.presentPrice != null && finalAttributes.presentPrice !== ''
+            ? Number(finalAttributes.presentPrice)
             : null;
 
       const created = await prisma.$transaction(async (tx) => {
@@ -180,7 +183,7 @@ export async function masterRoutes(app: FastifyInstance) {
             baseUom: d.baseUom,
             secondaryUom: d.secondaryUom ?? null,
             minStockAlert: d.minStockAlert,
-            attributes: d.attributes as object,
+            attributes: finalAttributes as object,
             createdById: request.user.userId,
           },
           include: { category: true },
@@ -297,7 +300,10 @@ export async function masterRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
 
-      const before = await prisma.item.findUnique({ where: { id }, include: { openingStock: true } });
+      const before = await prisma.item.findUnique({
+        where: { id },
+        include: { openingStock: true, category: true },
+      });
       if (!before) {
         return reply.status(404).send({ error: 'Item not found' });
       }
@@ -308,13 +314,19 @@ export async function masterRoutes(app: FastifyInstance) {
       }
 
       const aliasesUpdate = d.aliases !== undefined ? { aliases: normalizeAliases(d.aliases) } : {};
+      const patchAttributes =
+        d.attributes !== undefined
+          ? before.category.code === 'PLASTIC_FILM'
+            ? applyPlasticFilmMetrics(d.attributes)
+            : d.attributes
+          : undefined;
       const canRatesPatch = canUserViewRates(request.user);
       const patchVendorId = d.vendorId || d.openingStock?.vendorId || null;
       const patchRate =
         canRatesPatch && d.openingStock?.ratePerKg != null
           ? Number(d.openingStock.ratePerKg)
-          : canRatesPatch && d.attributes?.presentPrice != null && d.attributes.presentPrice !== ''
-            ? Number(d.attributes.presentPrice)
+          : canRatesPatch && patchAttributes?.presentPrice != null && patchAttributes.presentPrice !== ''
+            ? Number(patchAttributes.presentPrice)
             : null;
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -326,7 +338,7 @@ export async function masterRoutes(app: FastifyInstance) {
             ...(d.baseUom !== undefined ? { baseUom: d.baseUom } : {}),
             ...(d.secondaryUom !== undefined ? { secondaryUom: d.secondaryUom } : {}),
             ...(d.minStockAlert !== undefined ? { minStockAlert: d.minStockAlert } : {}),
-            ...(d.attributes !== undefined ? { attributes: d.attributes as object } : {}),
+            ...(patchAttributes !== undefined ? { attributes: patchAttributes as object } : {}),
           },
         });
 
