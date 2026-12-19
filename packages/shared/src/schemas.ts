@@ -189,6 +189,26 @@ export const outwardEntrySchema = z.object({
   remarks: z.string().max(300).optional(),
 });
 
+export const balanceReturnEntrySchema = z
+  .object({
+    entryDate: z.string().optional(),
+    stockUnitId: z.string().uuid().optional().nullable(),
+    itemId: z.string().uuid().optional().nullable(),
+    rollNo: z.string().max(80).trim().optional().or(z.literal('')),
+    departmentCode: departmentCodeSchema,
+    jobName: z.string().min(1, 'Job / Return Ref is required').max(120).trim(),
+    grossKg: z.number().positive('Gross weight must be > 0'),
+    coreKg: z.number().min(0).default(0),
+    mtrMode: z.enum(['AUTO', 'MANUAL']).default('MANUAL'),
+    mtr: z.number().min(0).default(0),
+    nosCount: z.number().int().min(0).default(1),
+    remarks: z.string().max(300).optional(),
+  })
+  .refine((d) => Boolean(d.stockUnitId || d.itemId), {
+    message: 'Select either an original issued Roll / Lot or a Master Item',
+    path: ['stockUnitId'],
+  });
+
 // ---- MODULE 3: PRODUCTION, LAMINATION, PARTY KP & WASTAGE ----
 
 export const productionJobTypeSchema = z.enum([

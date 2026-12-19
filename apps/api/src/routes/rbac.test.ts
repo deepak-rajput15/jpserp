@@ -121,6 +121,33 @@ describe('API Health & Auth Guard', () => {
     });
     assert.equal(badOutward.statusCode, 400);
 
+    const badReturnMissingTarget = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/return',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: {
+        departmentCode: 'LAMINATION_PRINTING',
+        jobName: 'JOB-101',
+        grossKg: 50,
+        coreKg: 2,
+      },
+    });
+    assert.equal(badReturnMissingTarget.statusCode, 400);
+
+    const badReturnCoreGtGross = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/return',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: {
+        itemId: '00000000-0000-0000-0000-000000000001',
+        departmentCode: 'LAMINATION_PRINTING',
+        jobName: 'JOB-101',
+        grossKg: 10,
+        coreKg: 12,
+      },
+    });
+    assert.equal(badReturnCoreGtGross.statusCode, 400);
+
     await app.close();
   });
 

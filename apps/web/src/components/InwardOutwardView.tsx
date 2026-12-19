@@ -13,6 +13,7 @@ import {
   ArrowUpRight,
   Boxes,
   History,
+  RotateCcw,
   Search,
   Send,
 } from 'lucide-react';
@@ -30,13 +31,46 @@ import {
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
 
-type SubTab = 'stock' | 'inward' | 'outward' | 'ledger';
+type SubTab = 'stock' | 'inward' | 'outward' | 'return' | 'ledger';
 
 const ROLL_METER_UOMS = new Set(['ROLL', 'MTR', 'REEL']);
 
 function categorySupportsMeters(categoryCode?: string): boolean {
   const uom = CATEGORY_BY_CODE.get(categoryCode || '')?.secondaryUom;
   return Boolean(uom && ROLL_METER_UOMS.has(uom));
+}
+
+function computeRollWeightAndMtr(params: {
+  categoryCode?: string;
+  gmsPerMtr: number;
+  grossStr: string;
+  coreStr: string;
+  mtrMode: 'AUTO' | 'MANUAL';
+  manualMtrStr: string;
+}) {
+  const supportsMtr = categorySupportsMeters(params.categoryCode) || params.gmsPerMtr > 0;
+  const canAutoMtr = supportsMtr && params.gmsPerMtr > 0;
+  const showMtrModeToggle = supportsMtr && (params.categoryCode === 'PLASTIC_FILM' || params.gmsPerMtr > 0);
+  const effectiveMtrMode: 'AUTO' | 'MANUAL' = canAutoMtr && params.mtrMode === 'AUTO' ? 'AUTO' : 'MANUAL';
+  const grossNum = Number(params.grossStr) || 0;
+  const coreNum = Number(params.coreStr) || 0;
+  const netKg = Math.max(0, Number((grossNum - coreNum).toFixed(3)));
+  const mtrPreview = supportsMtr
+    ? effectiveMtrMode === 'AUTO'
+      ? Number(((netKg * 1000) / params.gmsPerMtr).toFixed(2))
+      : Number(params.manualMtrStr) || 0
+    : 0;
+  return {
+    supportsMtr,
+    canAutoMtr,
+    showMtrModeToggle,
+    effectiveMtrMode,
+    grossNum,
+    coreNum,
+    netKg,
+    mtrPreview,
+    countMeta: getCountFieldMeta(params.categoryCode),
+  };
 }
 
 const SHORT_INWARD_CAT_LABELS: Record<string, string> = {
@@ -82,6 +116,7 @@ interface StockSummaryRow {
   categoryGroup: string;
   openingNetKg: number;
   inwardNetKg: number;
+  returnNetKg?: number;
   outwardNetKg: number;
   currentNetKg: number;
   currentMtr: number;
@@ -118,6 +153,10 @@ interface StockUnitRow {
     invoiceDetail: string;
     po?: { poNumber: string } | null;
     poItem?: { descriptionOverride: string | null } | null;
+  }>;
+  ledgerEntries?: Array<{
+    departmentCode: string | null;
+    jobName: string | null;
   }>;
 }
 
@@ -198,7 +237,6 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [inMtrMode, setInMtrMode] = useState<'AUTO' | 'MANUAL'>('MANUAL');
   const [inMtr, setInMtr] = useState('');
   const [inNos, setInNos] = useState('1');
-  const [inBalanceRoll, setInBalanceRoll] = useState(true);
   const [inRate, setInRate] = useState('');
   const [inRemarks, setInRemarks] = useState('');
 
@@ -213,6 +251,24 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [outJobName, setOutJobName] = useState('');
   const [outUsedIn, setOutUsedIn] = useState('');
   const [outRemarks, setOutRemarks] = useState('');
+
+  // Production Balance Return form
+  const [returnableUnits, setReturnableUnits] = useState<StockUnitRow[]>([]);
+  const [retMode, setRetMode] = useState<'UNIT' | 'ITEM'>('UNIT');
+  const [retUnitId, setRetUnitId] = useState('');
+  const [retCatCode, setRetCatCode] = useState('ALL');
+  const [retSubType, setRetSubType] = useState('ALL');
+  const [retItemId, setRetItemId] = useState('');
+  const [retRollNo, setRetRollNo] = useState('');
+  const [retDate, setRetDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [retDept, setRetDept] = useState<DepartmentCode>('LAMINATION_PRINTING');
+  const [retJobName, setRetJobName] = useState('');
+  const [retGross, setRetGross] = useState('');
+  const [retCore, setRetCore] = useState('');
+  const [retMtrMode, setRetMtrMode] = useState<'AUTO' | 'MANUAL'>('MANUAL');
+  const [retMtr, setRetMtr] = useState('');
+  const [retNos, setRetNos] = useState('1');
+  const [retRemarks, setRetRemarks] = useState('');
 
   const canInward = hasPermission(user, 'INWARD_CREATE');
   const canOutward = hasPermission(user, 'OUTWARD_CREATE');
@@ -283,10 +339,27 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   useEffect(() => {
     if (subTab === 'stock' || subTab === 'outward') {
       loadStockData();
+    } else if (subTab === 'return') {
+      loadReturnableUnits();
     } else if (subTab === 'ledger') {
       loadLedger();
     }
   }, [subTab, catFilter, onlyWithStock, ledgerType]);
+
+  async function loadReturnableUnits() {
+    try {
+      const res = await apiFetch<{ units: StockUnitRow[] }>('/api/v1/inventory/units?status=ALL&limit=500');
+      const eligible = res.units.filter(
+        (u) =>
+          u.status !== 'REJECTED' &&
+          Number(u.initialNetKg) > Number(u.remainingNetKg) + 0.001
+      );
+      setReturnableUnits(eligible);
+      if (eligible.length === 0) setRetMode('ITEM');
+    } catch {
+      // handled cleanly via manual item return mode
+    }
+  }
 
   const inCatItems = allItems.filter((i) => i.category.code === inCatCode);
   const inSubTypeConfig = getCategorySubTypeConfig(inCatCode);
@@ -347,20 +420,24 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const selectedInCat = CATEGORY_BY_CODE.get(inCatCode);
   const selectedInItem = allItems.find((i) => i.id === inItemId);
   const selectedInGmsPerMtr = Number(selectedInItem?.attributes?.gmsPerMtr || 0);
-  const inSupportsMtr = categorySupportsMeters(inCatCode);
-  const inCanAutoMtr = inSupportsMtr && selectedInGmsPerMtr > 0;
-  const inShowMtrModeToggle = inSupportsMtr && (inCatCode === 'PLASTIC_FILM' || selectedInGmsPerMtr > 0);
-  const inEffectiveMtrMode: 'AUTO' | 'MANUAL' = inCanAutoMtr && inMtrMode === 'AUTO' ? 'AUTO' : 'MANUAL';
-  const inCountMeta = getCountFieldMeta(inCatCode);
-
-  const inGrossNum = Number(inGross) || 0;
-  const inCoreNum = Number(inCore) || 0;
-  const inNetPreview = Math.max(0, Number((inGrossNum - inCoreNum).toFixed(3)));
-  const inAutoMtrPreview = inSupportsMtr
-    ? inEffectiveMtrMode === 'AUTO'
-      ? Number(((inNetPreview * 1000) / selectedInGmsPerMtr).toFixed(2))
-      : Number(inMtr) || 0
-    : 0;
+  const {
+    supportsMtr: inSupportsMtr,
+    canAutoMtr: inCanAutoMtr,
+    showMtrModeToggle: inShowMtrModeToggle,
+    effectiveMtrMode: inEffectiveMtrMode,
+    grossNum: inGrossNum,
+    coreNum: inCoreNum,
+    netKg: inNetPreview,
+    mtrPreview: inAutoMtrPreview,
+    countMeta: inCountMeta,
+  } = computeRollWeightAndMtr({
+    categoryCode: inCatCode,
+    gmsPerMtr: selectedInGmsPerMtr,
+    grossStr: inGross,
+    coreStr: inCore,
+    mtrMode: inMtrMode,
+    manualMtrStr: inMtr,
+  });
 
   const selectedOutUnit = units.find((u) => u.id === outUnitId);
   const outAvailKg = Number(selectedOutUnit?.remainingNetKg ?? 0);
@@ -368,6 +445,146 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const outSupportsMtr =
     !selectedOutUnit || categorySupportsMeters(selectedOutUnit.item.category.code) || outAvailMtr > 0;
   const outClosingKg = Math.max(0, Number((outAvailKg - (Number(outIssueKg) || 0)).toFixed(3)));
+
+  // Balance return derived helpers (Category -> Sub-Type -> Item -> Roll cascading filter)
+  const retUnitCatCounts: Record<string, number> = {};
+  for (const u of returnableUnits) {
+    const cCode = u.item.category.code;
+    retUnitCatCounts[cCode] = (retUnitCatCounts[cCode] || 0) + 1;
+  }
+  const retCategoryTabs = KEY_CATEGORIES.filter(
+    (c, idx) => idx < 17 || (retUnitCatCounts[c.code] || 0) > 0
+  );
+  const retEffectiveCatForItems =
+    retMode === 'ITEM' && retCatCode === 'ALL' ? 'PLASTIC_FILM' : retCatCode;
+  const retSubTypeConfig =
+    retEffectiveCatForItems !== 'ALL' ? getCategorySubTypeConfig(retEffectiveCatForItems) : null;
+
+  const retUnitsByCategory =
+    retCatCode === 'ALL'
+      ? returnableUnits
+      : returnableUnits.filter((u) => u.item.category.code === retCatCode);
+  const retUnitsBySubType =
+    retSubTypeConfig && retSubType !== 'ALL'
+      ? retUnitsByCategory.filter((u) =>
+          matchesCategorySubType(
+            u.item.attributes,
+            retSubTypeConfig.categoryCode,
+            retSubTypeConfig.fieldKey,
+            retSubType
+          )
+        )
+      : retUnitsByCategory;
+
+  const retCatItemsAll = allItems.filter((i) =>
+    retEffectiveCatForItems === 'ALL' ? true : i.category.code === retEffectiveCatForItems
+  );
+  const retSubTypeCounts: Record<string, number> = {};
+  if (retSubTypeConfig) {
+    for (const opt of retSubTypeConfig.options) {
+      retSubTypeCounts[opt] =
+        retMode === 'UNIT'
+          ? retUnitsByCategory.filter((u) =>
+              matchesCategorySubType(
+                u.item.attributes,
+                retSubTypeConfig.categoryCode,
+                retSubTypeConfig.fieldKey,
+                opt
+              )
+            ).length
+          : retCatItemsAll.filter((it) =>
+              matchesCategorySubType(
+                it.attributes,
+                retSubTypeConfig.categoryCode,
+                retSubTypeConfig.fieldKey,
+                opt
+              )
+            ).length;
+    }
+  }
+
+  const retFilteredUnits = retItemId
+    ? retUnitsBySubType.filter((u) => u.item.id === retItemId)
+    : retUnitsBySubType;
+
+  const returnUnitOptions = retFilteredUnits.map((u) => {
+    const issuedKg = Math.max(0, Number((Number(u.initialNetKg) - Number(u.remainingNetKg)).toFixed(3)));
+    return {
+      value: u.id,
+      label: `[${u.rollNo}] ${u.item.displayName}`,
+      sublabel: `Issued: ${issuedKg} kg • Rem: ${Number(u.remainingNetKg)} kg • ${u.status}`,
+    };
+  });
+
+  // In UNIT mode, offer unique items present in matching returnable rolls; in ITEM mode, offer catalog items
+  const retUnitItemRollCounts = new Map<string, number>();
+  const retUnitItemMap = new Map<string, StockUnitRow['item']>();
+  for (const u of retUnitsBySubType) {
+    retUnitItemRollCounts.set(u.item.id, (retUnitItemRollCounts.get(u.item.id) || 0) + 1);
+    if (!retUnitItemMap.has(u.item.id)) retUnitItemMap.set(u.item.id, u.item);
+  }
+  const retFilterItemOptions =
+    retMode === 'UNIT'
+      ? Array.from(retUnitItemMap.values())
+          .sort((a, b) => a.displayName.localeCompare(b.displayName))
+          .map((it) => ({
+            value: it.id,
+            label: it.displayName,
+            sublabel: `${retUnitItemRollCounts.get(it.id) || 0} returnable roll(s) • ${it.skuCode}${
+              it.aliases?.length ? ` · ${it.aliases.join(', ')}` : ''
+            }`,
+          }))
+      : (retSubTypeConfig && retSubType !== 'ALL'
+          ? retCatItemsAll.filter((it) =>
+              matchesCategorySubType(
+                it.attributes,
+                retSubTypeConfig.categoryCode,
+                retSubTypeConfig.fieldKey,
+                retSubType
+              )
+            )
+          : retCatItemsAll
+        ).map((i) => ({
+          value: i.id,
+          label: i.displayName,
+          sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
+        }));
+
+  const selectedRetUnit = returnableUnits.find((u) => u.id === retUnitId);
+  const selectedRetManualItem = allItems.find((i) => i.id === retItemId);
+  const retActiveCatCode =
+    retMode === 'UNIT'
+      ? selectedRetUnit?.item.category.code || (retCatCode !== 'ALL' ? retCatCode : '')
+      : retEffectiveCatForItems;
+  const retActiveGmsPerMtr = Number(
+    (retMode === 'UNIT'
+      ? selectedRetUnit?.item.attributes?.gmsPerMtr ?? selectedRetManualItem?.attributes?.gmsPerMtr
+      : selectedRetManualItem?.attributes?.gmsPerMtr) || 0
+  );
+  const {
+    supportsMtr: retSupportsMtr,
+    canAutoMtr: retCanAutoMtr,
+    showMtrModeToggle: retShowMtrModeToggle,
+    effectiveMtrMode: retEffectiveMtrMode,
+    grossNum: retGrossNum,
+    coreNum: retCoreNum,
+    netKg: retNetPreview,
+    mtrPreview: retAutoMtrPreview,
+    countMeta: retCountMeta,
+  } = computeRollWeightAndMtr({
+    categoryCode: retActiveCatCode || undefined,
+    gmsPerMtr: retActiveGmsPerMtr,
+    grossStr: retGross,
+    coreStr: retCore,
+    mtrMode: retMtrMode,
+    manualMtrStr: retMtr,
+  });
+  const retMaxReturnableKg =
+    retMode === 'UNIT' && selectedRetUnit
+      ? Math.max(0, Number((Number(selectedRetUnit.initialNetKg) - Number(selectedRetUnit.remainingNetKg)).toFixed(3)))
+      : null;
+  const retExceedsIssued =
+    retMaxReturnableKg !== null && retNetPreview > retMaxReturnableKg + 0.001;
 
   function jumpToIssueUnit(unit: StockUnitRow) {
     setBanner(null);
@@ -410,7 +627,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             mtrMode: inEffectiveMtrMode,
             mtr: inAutoMtrPreview,
             nosCount: Number(inNos) || 1,
-            balanceRoll: inSupportsMtr ? inBalanceRoll : true,
+            balanceRoll: true,
             ratePerKg: user.effectiveCanViewRates && inRate ? Number(inRate) : null,
             remarks: inRemarks,
           }),
@@ -469,16 +686,83 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     }
   }
 
+  function selectReturnUnit(val: string) {
+    setRetUnitId(val);
+    setRetMtr('');
+    const picked = returnableUnits.find((u) => u.id === val);
+    const gms = Number(picked?.item.attributes?.gmsPerMtr || 0);
+    setRetMtrMode(
+      gms > 0 && categorySupportsMeters(picked?.item.category.code) ? 'AUTO' : 'MANUAL'
+    );
+    const lastOut = picked?.ledgerEntries?.[0];
+    if (lastOut?.departmentCode && lastOut.departmentCode in DEPARTMENT_LABELS) {
+      setRetDept(lastOut.departmentCode as DepartmentCode);
+    }
+    if (lastOut?.jobName) {
+      setRetJobName(lastOut.jobName);
+    }
+  }
+
+  function resetReturnForm() {
+    setRetUnitId('');
+    setRetItemId('');
+    setRetRollNo('');
+    setRetJobName('');
+    setRetGross('');
+    setRetCore('');
+    setRetMtr('');
+    setRetNos('1');
+    setRetRemarks('');
+  }
+
+  async function submitReturn(e: React.FormEvent) {
+    e.preventDefault();
+    setBanner(null);
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{
+        updatedUnit: { rollNo: string; remainingNetKg: string; status: string };
+      }>('/api/v1/inventory/return', {
+        method: 'POST',
+        body: JSON.stringify({
+          entryDate: retDate,
+          stockUnitId: retMode === 'UNIT' ? retUnitId : null,
+          itemId: retMode === 'ITEM' ? retItemId : null,
+          rollNo: retMode === 'ITEM' ? retRollNo : '',
+          departmentCode: retDept,
+          jobName: retJobName,
+          grossKg: retGrossNum,
+          coreKg: retCoreNum,
+          mtrMode: retEffectiveMtrMode,
+          mtr: retAutoMtrPreview,
+          nosCount: Number(retNos) || 1,
+          remarks: retRemarks,
+        }),
+      });
+      setBanner({
+        type: 'ok',
+        text: `Balance Roll Returned! ${res.updatedUnit.rollNo} (+${retNetPreview} kg back in Store • Closing: ${res.updatedUnit.remainingNetKg} kg)`,
+      });
+      resetReturnForm();
+      await Promise.all([loadStockData(), loadReturnableUnits()]);
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Balance return failed' });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const isListingTab = subTab === 'stock' || subTab === 'ledger';
 
   return (
     <div className={isListingTab ? 'h-full min-h-0 flex flex-col gap-2.5' : 'space-y-1.5 pb-1'}>
       {/* Fixed Top Module Sub-Nav (Ultra-Compact) */}
-      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-1.5">
+      <div className="shrink-0 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-1.5">
         {[
           { id: 'stock' as const, label: 'Live Stock & Rolls', sub: 'Closing Balance & Lots', icon: Boxes, active: 'border-indigo-600 bg-indigo-50/70 text-indigo-900' },
-          { id: 'inward' as const, label: '+ Inward Entry (GRN)', sub: 'Receive Roll / Drum / Bags', icon: ArrowDownLeft, active: 'border-emerald-600 bg-emerald-50/70 text-emerald-900' },
+          { id: 'inward' as const, label: '+ Inward Entry (GRN)', sub: 'Vendor Purchase Receive', icon: ArrowDownLeft, active: 'border-emerald-600 bg-emerald-50/70 text-emerald-900' },
           { id: 'outward' as const, label: '- Outward Issue', sub: 'Issue Roll to Dept / Job', icon: ArrowUpRight, active: 'border-amber-600 bg-amber-50/70 text-amber-900' },
+          { id: 'return' as const, label: '+ Balance Return', sub: 'Prod Leftover Roll to Store', icon: RotateCcw, active: 'border-teal-600 bg-teal-50/70 text-teal-900' },
           { id: 'ledger' as const, label: 'Movement Ledger', sub: 'Full Audit History', icon: History, active: 'border-slate-700 bg-slate-100 text-slate-900' },
         ].map((t) => {
           const Icon = t.icon;
@@ -618,7 +902,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-600">
                           {u.vendor?.name || u.companyName || '—'}
-                          {u.challanNo && <div className="text-[11px] text-slate-400">Ch: {u.challanNo}</div>}
+                          {u.challanNo && (
+                            <div className="text-[11px] text-slate-400">
+                              {u.companyName?.startsWith('RETURN:') ? `Job/Ref: ${u.challanNo}` : `Ch: ${u.challanNo}`}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           <div className="font-bold text-emerald-700">
@@ -671,6 +959,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     <th className="py-2.5 px-3 font-semibold">Category</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Opening (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">+ Inward (kg)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">+ Return (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">- Outward (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Closing Net (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Active Rolls</th>
@@ -678,7 +967,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {matrixPagination.pagedItems.length === 0 ? (
-                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">No items matching current filters.</td></tr>
+                    <tr><td colSpan={9} className="py-8 text-center text-slate-400">No items matching current filters.</td></tr>
                   ) : (
                     matrixPagination.pagedItems.map((r) => (
                       <tr key={r.itemId} className="hover:bg-slate-50">
@@ -717,6 +1006,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         <td className="py-2.5 px-3 text-xs text-slate-600">{r.categoryName}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">{r.openingNetKg.toLocaleString()}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">+{r.inwardNetKg.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-teal-700">+{(r.returnNetKg ?? 0).toLocaleString()}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">-{r.outwardNetKg.toLocaleString()}</td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900">
                           {r.currentNetKg.toLocaleString()} kg
@@ -764,7 +1054,6 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       }
                       setInMtr('');
                       setInMtrMode('MANUAL');
-                      setInBalanceRoll(true);
                     }}
                     className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
                       inCatCode === c.code
@@ -921,7 +1210,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             <ErpFormSection
               step={3}
               compact
-              title={inSupportsMtr ? 'Weight, Roll Length & Balance Roll' : 'Weight, Quantity & Rate'}
+              title={inSupportsMtr ? 'Weight, Roll Length & Rate' : 'Weight, Quantity & Rate'}
               tinted
               rightSlot={
                 <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
@@ -1048,33 +1337,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-                {inSupportsMtr && (
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                    <span>Balance Roll:</span>
-                    {[true, false].map((val) => (
-                      <button
-                        key={String(val)}
-                        type="button"
-                        onClick={() => setInBalanceRoll(val)}
-                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                          inBalanceRoll === val ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200'
-                        }`}
-                      >
-                        {val ? 'YES' : 'NO'}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="flex-1 min-w-[220px]">
-                  <ErpInput
-                    type="text"
-                    value={inRemarks}
-                    onChange={(e) => setInRemarks(e.target.value)}
-                    placeholder="Inward remarks (optional)"
-                    className="!h-8 !text-xs"
-                  />
-                </div>
+              <div className="pt-0.5">
+                <ErpInput
+                  type="text"
+                  value={inRemarks}
+                  onChange={(e) => setInRemarks(e.target.value)}
+                  placeholder="Inward remarks (optional)"
+                  className="!h-8 !text-xs"
+                />
               </div>
             </ErpFormSection>
 
@@ -1238,12 +1508,425 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           </ErpFormShell>
         ))}
 
+      {/* TAB 3b: PRODUCTION BALANCE RETURN */}
+      {subTab === 'return' &&
+        (!canInward ? (
+          <div className="p-8 text-center text-sm text-amber-800 bg-amber-50 rounded-2xl border border-amber-200">Inward permission required to accept store balance returns.</div>
+        ) : (
+          <ErpFormShell
+            title="Production Balance Roll Return (Floor to Store)"
+            subtitle="Returns unused leftover rolls from Production back into Store as PARTIAL stock (logged as RETURN, separate from Vendor Purchase Inward)"
+            badge="Internal Return"
+            compact
+            onSubmit={submitReturn}
+          >
+            <ErpFormSection
+              step={1}
+              compact
+              title="Return Source & Material / Roll"
+              rightSlot={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetMode('UNIT');
+                      setRetUnitId('');
+                    }}
+                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                      retMode === 'UNIT'
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Original Roll ({returnableUnits.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetMode('ITEM');
+                      setRetUnitId('');
+                      if (retCatCode === 'ALL') setRetCatCode('PLASTIC_FILM');
+                    }}
+                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                      retMode === 'ITEM'
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    By Item (New RET Roll)
+                  </button>
+                </div>
+              }
+            >
+              {/* Category Pills (same quick-filter strip as Inward) */}
+              <div className="flex flex-wrap gap-1">
+                {retMode === 'UNIT' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetCatCode('ALL');
+                      setRetSubType('ALL');
+                      setRetItemId('');
+                      setRetUnitId('');
+                    }}
+                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
+                      retCatCode === 'ALL'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    All ({returnableUnits.length})
+                  </button>
+                )}
+                {retCategoryTabs.map((c) => {
+                  const cnt = retUnitCatCounts[c.code] || 0;
+                  const active = retEffectiveCatForItems === c.code;
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      title={c.name}
+                      onClick={() => {
+                        setRetCatCode(c.code);
+                        setRetSubType('ALL');
+                        setRetItemId('');
+                        setRetUnitId('');
+                        setRetMtr('');
+                        setRetMtrMode('MANUAL');
+                      }}
+                      className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : retMode === 'UNIT' && cnt === 0
+                            ? 'bg-slate-50/70 text-slate-400 border-slate-200/70 hover:bg-slate-100 hover:text-slate-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {SHORT_INWARD_CAT_LABELS[c.code] || c.name}
+                      {retMode === 'UNIT' && cnt > 0 ? ` (${cnt})` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {retSubTypeConfig && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+                    {retSubTypeConfig.label}:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetSubType('ALL');
+                      setRetItemId('');
+                      setRetUnitId('');
+                    }}
+                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer ${
+                      retSubType === 'ALL'
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    All ({retMode === 'UNIT' ? retUnitsByCategory.length : retCatItemsAll.length})
+                  </button>
+                  {retSubTypeConfig.options.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setRetSubType(opt);
+                        setRetItemId('');
+                        setRetUnitId('');
+                      }}
+                      className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer ${
+                        retSubType === opt
+                          ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{opt}</span>
+                      <span
+                        className={`text-[9.5px] font-mono ${
+                          retSubType === opt ? 'text-teal-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {retSubTypeCounts[opt] ?? 0}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {retMode === 'UNIT' ? (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <ErpField
+                    label="Material / Specification"
+                    hint={
+                      retItemId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRetItemId('');
+                            setRetUnitId('');
+                          }}
+                          className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Show All Items
+                        </button>
+                      ) : (
+                        'Optional item filter'
+                      )
+                    }
+                    className="md:col-span-4"
+                  >
+                    <ErpSearchSelect
+                      options={retFilterItemOptions}
+                      value={retItemId}
+                      placeholder={
+                        retFilterItemOptions.length > 0
+                          ? `Filter ${retFilterItemOptions.length} item(s)...`
+                          : 'No matching items'
+                      }
+                      onChange={(val) => {
+                        setRetItemId(val);
+                        const matchingForItem = retUnitsBySubType.filter((u) => u.item.id === val);
+                        if (matchingForItem.length === 1) {
+                          selectReturnUnit(matchingForItem[0].id);
+                        } else {
+                          setRetUnitId('');
+                        }
+                      }}
+                    />
+                  </ErpField>
+                  <ErpField
+                    label="Original Issued / Consumed Roll"
+                    required
+                    hint={
+                      retMaxReturnableKg !== null
+                        ? `Max returnable: ${retMaxReturnableKg} kg`
+                        : `${returnUnitOptions.length} matching roll(s)`
+                    }
+                    className="md:col-span-6"
+                  >
+                    <ErpSearchSelect
+                      required
+                      options={returnUnitOptions}
+                      value={retUnitId}
+                      placeholder={
+                        returnUnitOptions.length > 0
+                          ? `Search ${returnUnitOptions.length} matching roll(s)...`
+                          : 'No matching issued rolls — try All or switch to By Item'
+                      }
+                      onChange={selectReturnUnit}
+                    />
+                  </ErpField>
+                  <ErpField label="Return Date" required className="md:col-span-2">
+                    <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
+                  </ErpField>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <ErpField label="Material / Specification" required className="md:col-span-6">
+                    <ErpSearchSelect
+                      required
+                      options={retFilterItemOptions}
+                      value={retItemId}
+                      placeholder={`Search ${retFilterItemOptions.length} items...`}
+                      onChange={(val) => {
+                        setRetItemId(val);
+                        const chosen = allItems.find((i) => i.id === val);
+                        const gms = Number(chosen?.attributes?.gmsPerMtr || 0);
+                        setRetMtrMode(
+                          gms > 0 && categorySupportsMeters(retEffectiveCatForItems) ? 'AUTO' : 'MANUAL'
+                        );
+                      }}
+                    />
+                  </ErpField>
+                  <ErpField label="Return Date" required className="md:col-span-3">
+                    <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
+                  </ErpField>
+                  <ErpField label="Return Roll No" hint="Auto if blank" className="md:col-span-3">
+                    <ErpInput
+                      type="text"
+                      value={retRollNo}
+                      onChange={(e) => setRetRollNo(e.target.value)}
+                      placeholder="RET-YYYYMMDD"
+                      className="uppercase font-mono !h-9 !text-xs"
+                    />
+                  </ErpField>
+                </div>
+              )}
+            </ErpFormSection>
+
+            <ErpFormSection step={2} compact title="Returned From Department & Job Reference">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Return From Department" required className="md:col-span-8">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(Object.entries(DEPARTMENT_LABELS) as Array<[DepartmentCode, string]>).map(([code, label]) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setRetDept(code)}
+                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                          retDept === code
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </ErpField>
+                <ErpField label="Job Name / Return Ref" required className="md:col-span-4">
+                  <ErpInput
+                    type="text"
+                    required
+                    placeholder="e.g. ADANI JOB-102 RETURN"
+                    value={retJobName}
+                    onChange={(e) => setRetJobName(e.target.value)}
+                    className="!h-9 !text-xs"
+                  />
+                </ErpField>
+              </div>
+            </ErpFormSection>
+
+            <ErpFormSection
+              step={3}
+              compact
+              title="Returned Weight, Roll Length & Remarks"
+              tinted
+              rightSlot={
+                <span
+                  className={`px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold ${
+                    retExceedsIssued ? 'bg-red-100 text-red-800' : 'bg-teal-100 text-teal-900'
+                  }`}
+                >
+                  Net Return: {retNetPreview} kg {retEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${retAutoMtrPreview} m` : ''}
+                  {retExceedsIssued ? ` (Exceeds issued ${retMaxReturnableKg} kg!)` : ''}
+                </span>
+              }
+            >
+              <div
+                className={`grid gap-2.5 items-start ${
+                  retShowMtrModeToggle
+                    ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                    : retSupportsMtr
+                      ? 'grid-cols-2 sm:grid-cols-4'
+                      : 'grid-cols-1 sm:grid-cols-3'
+                }`}
+              >
+                <ErpField label="Gross Weight" required>
+                  <ErpInput
+                    type="number"
+                    step="0.001"
+                    required
+                    placeholder="0.00"
+                    unit="Kg"
+                    value={retGross}
+                    onChange={(e) => setRetGross(e.target.value)}
+                    className="!h-9 !text-xs"
+                  />
+                </ErpField>
+                <ErpField label="Core / Tare">
+                  <ErpInput
+                    type="number"
+                    step="0.001"
+                    placeholder="0.00"
+                    unit="Kg"
+                    value={retCore}
+                    onChange={(e) => setRetCore(e.target.value)}
+                    className="!h-9 !text-xs"
+                  />
+                </ErpField>
+
+                {retShowMtrModeToggle && (
+                  <ErpField
+                    label="Mtr Mode"
+                    hint={retCanAutoMtr ? `${retActiveGmsPerMtr} g/m` : 'No Gms/Mtr'}
+                  >
+                    <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
+                      {(['AUTO', 'MANUAL'] as const).map((m) => {
+                        const isAutoDisabled = m === 'AUTO' && !retCanAutoMtr;
+                        const active = retEffectiveMtrMode === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={isAutoDisabled}
+                            onClick={() => setRetMtrMode(m)}
+                            className={`rounded-md text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
+                                : isAutoDisabled
+                                  ? 'text-slate-400 cursor-not-allowed'
+                                  : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </ErpField>
+                )}
+
+                {retSupportsMtr && (
+                  <ErpField
+                    label="Return Length"
+                    hint={retEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
+                  >
+                    <ErpInput
+                      type="number"
+                      step="0.01"
+                      unit="Mtr"
+                      disabled={retEffectiveMtrMode === 'AUTO'}
+                      placeholder="0"
+                      value={retEffectiveMtrMode === 'AUTO' ? String(retAutoMtrPreview) : retMtr}
+                      onChange={(e) => setRetMtr(e.target.value)}
+                      className="!h-9 !text-xs"
+                    />
+                  </ErpField>
+                )}
+
+                <ErpField label={retCountMeta.label}>
+                  <ErpInput
+                    type="number"
+                    unit={retCountMeta.unit}
+                    value={retNos}
+                    onChange={(e) => setRetNos(e.target.value)}
+                    className="!h-9 !text-xs"
+                  />
+                </ErpField>
+              </div>
+
+              <div className="pt-0.5">
+                <ErpInput
+                  type="text"
+                  value={retRemarks}
+                  onChange={(e) => setRetRemarks(e.target.value)}
+                  placeholder="Balance return remarks (e.g. Shift B leftover from Lamination M/C 2)"
+                  className="!h-8 !text-xs"
+                />
+              </div>
+            </ErpFormSection>
+
+            <ErpFormFooter
+              onReset={resetReturnForm}
+              submitLabel="Save Balance Roll Return"
+              submitColor="emerald"
+              compact
+              submitting={submitting}
+            />
+          </ErpFormShell>
+        ))}
+
       {/* TAB 4: MOVEMENT LEDGER */}
       {subTab === 'ledger' && (
         <div className="flex-1 min-h-0 flex flex-col gap-2.5">
           <div className="shrink-0 bg-white rounded-xl border border-slate-200/90 py-2.5 px-3 shadow-2xs flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
-              {['ALL', 'INWARD', 'OUTWARD_ISSUE', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'WASTAGE', 'OPENING'].map((mt) => (
+              {['ALL', 'INWARD', 'OUTWARD_ISSUE', 'RETURN', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'WASTAGE', 'OPENING'].map((mt) => (
                 <button
                   key={mt}
                   onClick={() => setLedgerType(mt)}
@@ -1298,9 +1981,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     const badge =
                       l.movementType === 'INWARD' || l.movementType === 'PRODUCTION_OUTPUT'
                         ? 'bg-emerald-50 text-emerald-700'
-                        : l.movementType === 'OUTWARD_ISSUE' || l.movementType === 'PRODUCTION_CONSUME'
-                          ? 'bg-amber-50 text-amber-700'
-                          : 'bg-slate-100 text-slate-700';
+                        : l.movementType === 'RETURN'
+                          ? 'bg-teal-50 text-teal-700'
+                          : l.movementType === 'OUTWARD_ISSUE' || l.movementType === 'PRODUCTION_CONSUME'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-slate-100 text-slate-700';
                     return (
                       <tr key={l.id} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.entryDate.slice(0, 10)}</td>
