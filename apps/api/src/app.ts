@@ -12,11 +12,12 @@ import { purchaseOrderRoutes } from './routes/purchaseOrders.js';
 import { companyRoutes } from './routes/company.js';
 import { dispatchRoutes } from './routes/dispatch.js';
 import { ticketRoutes } from './routes/tickets.js';
+import { customerOrderRoutes } from './routes/customerOrders.js';
 
 export async function buildApp() {
   const app = Fastify({
     logger: false,
-    bodyLimit: 2 * 1024 * 1024, // Supports base64 avatar portraits & batch production payloads
+    bodyLimit: 25 * 1024 * 1024, // Supports base64 customer PO PDFs/images, avatar portraits & batch payloads
   });
 
   const rawOrigins = process.env.CORS_ORIGIN?.trim();
@@ -47,6 +48,7 @@ export async function buildApp() {
   await app.register(companyRoutes);
   await app.register(dispatchRoutes);
   await app.register(ticketRoutes);
+  await app.register(customerOrderRoutes);
 
   return app;
 }

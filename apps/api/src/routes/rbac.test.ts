@@ -1,11 +1,27 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPartySchema, emailPoSchema, receivePoSchema, updatePartySchema } from '@jps/shared';
+import {
+  balanceReturnEntrySchema,
+  createCustomerOrderSchema,
+  createItemSchema,
+  createPartySchema,
+  emailPoSchema,
+  extractCustomerPoSchema,
+  inwardEntrySchema,
+  outwardEntrySchema,
+  receivePoSchema,
+  updatePartySchema,
+} from '@jps/shared';
 import { buildApp } from '../app.js';
 import { resolvePricingForLine } from './purchaseOrders.js';
 import { resolveReportPeriod } from '../lib/stockReport.js';
 import { generatePurchaseOrderPdf } from '../lib/poPdf.js';
 import { getMailStatus } from '../lib/mailer.js';
+import {
+  detectWatermarkFlags,
+  extractPoFromTextHeuristic,
+  selectRelevantPdfPages,
+} from '../lib/customerPoExtractor.js';
 
 describe('API Health & Auth Guard', () => {
   it('returns ok on /health', async () => {
@@ -147,6 +163,52 @@ describe('API Health & Auth Guard', () => {
       },
     });
     assert.equal(badReturnCoreGtGross.statusCode, 400);
+
+    const validFilmOpeningRolls = createItemSchema.safeParse({
+      categoryCode: 'PLASTIC_FILM',
+      displayName: '670 PET 12 MICRON',
+      openingStock: {
+        rolls: [
+          { netKg: 100, mtr: 4000 },
+          { netKg: 200, mtr: 8000 },
+        ],
+      },
+    });
+    assert.equal(validFilmOpeningRolls.success, true);
+
+    const validFilmInwardRolls = inwardEntrySchema.safeParse({
+      itemId: '00000000-0000-0000-0000-000000000001',
+      rolls: [
+        { rollNo: 'R-1', netKg: 100, mtr: 4000 },
+        { rollNo: 'R-2', netKg: 200, mtr: 8000 },
+      ],
+    });
+    assert.equal(validFilmInwardRolls.success, true);
+
+    const validBatchOutward = outwardEntrySchema.safeParse({
+      departmentCode: 'LAMINATION_PRINTING',
+      jobName: 'ADANI JOB-1',
+      items: [
+        { stockUnitId: '00000000-0000-0000-0000-000000000001', issueKg: 100, issueMtr: 3844.68, balanceRoll: false },
+        { stockUnitId: '00000000-0000-0000-0000-000000000002', issueKg: 150, issueMtr: 5767, balanceRoll: true },
+      ],
+    });
+    assert.equal(validBatchOutward.success, true);
+
+    const dupBatchOutward = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/outward',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: {
+        departmentCode: 'LAMINATION_PRINTING',
+        jobName: 'ADANI JOB-1',
+        items: [
+          { stockUnitId: '00000000-0000-0000-0000-000000000001', issueKg: 50, balanceRoll: false },
+          { stockUnitId: '00000000-0000-0000-0000-000000000001', issueKg: 50, balanceRoll: false },
+        ],
+      },
+    });
+    assert.equal(dupBatchOutward.statusCode, 400);
 
     await app.close();
   });
@@ -917,6 +979,224 @@ describe('API Health & Auth Guard', () => {
       payload: { suppliedCategories: ['FAKE_RM'] },
     });
     assert.equal(badPatchPayload.statusCode, 400);
+
+    await app.close();
+  });
+
+  it('validates multi-roll balance return payloads (batch Original Rolls, Net-only Plastic Film, and By-Item RET rolls)', async () => {
+    const unit1 = '11111111-1111-4111-8111-111111111111';
+    const unit2 = '22222222-2222-4222-8222-222222222222';
+    const item1 = '33333333-3333-4333-8333-333333333333';
+
+    const validBatchUnits = balanceReturnEntrySchema.safeParse({
+      departmentCode: 'LAMINATION_PRINTING',
+      jobName: 'JOB-RET-101',
+      mtrMode: 'AUTO',
+      items: [
+        { stockUnitId: unit1, netKg: 35.5, grossKg: 0, coreKg: 0, mtr: 2087 },
+        { stockUnitId: unit2, grossKg: 42, coreKg: 2, mtr: 0 },
+      ],
+    });
+    assert.equal(validBatchUnits.success, true);
+
+    const validByItemMultiRet = balanceReturnEntrySchema.safeParse({
+      departmentCode: 'LAMINATION_PRINTING',
+      jobName: 'JOB-RET-102',
+      itemId: item1,
+      mtrMode: 'AUTO',
+      rolls: [
+        { rollNo: 'RET-1', netKg: 25, mtr: 1469.72 },
+        { rollNo: 'RET-2', netKg: 40, mtr: 2351.56 },
+      ],
+    });
+    assert.equal(validByItemMultiRet.success, true);
+
+    const badBatchWeights = balanceReturnEntrySchema.safeParse({
+      departmentCode: 'LAMINATION_PRINTING',
+      jobName: 'JOB-RET-BAD',
+      items: [{ stockUnitId: unit1, grossKg: 2, coreKg: 5, mtr: 0 }],
+    });
+    assert.equal(badBatchWeights.success, false);
+
+    const app = await buildApp();
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+
+    const dupUnitRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/return',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        departmentCode: 'LAMINATION_PRINTING',
+        jobName: 'JOB-DUP-UNIT',
+        items: [
+          { stockUnitId: unit1, netKg: 10, grossKg: 0, coreKg: 0, mtr: 500 },
+          { stockUnitId: unit1, netKg: 15, grossKg: 0, coreKg: 0, mtr: 750 },
+        ],
+      },
+    });
+    assert.equal(dupUnitRes.statusCode, 400);
+
+    const dupRollNoRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/return',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        departmentCode: 'LAMINATION_PRINTING',
+        jobName: 'JOB-DUP-ROLLNO',
+        itemId: item1,
+        mtrMode: 'MANUAL',
+        rolls: [
+          { rollNo: 'RET-SAME', netKg: 12, mtr: 600 },
+          { rollNo: 'RET-SAME', netKg: 18, mtr: 900 },
+        ],
+      },
+    });
+    assert.equal(dupRollNoRes.statusCode, 400);
+
+    await app.close();
+  });
+});
+
+describe('Module 7 AI Customer PO Intake & Guardrails', () => {
+  it('trims boilerplate STCPO pages while preserving item tables and QC spec pages', () => {
+    const pages = [
+      'Purchase Order Header #4500076215 Buyer Zydus Wellness',
+      'Line Items HSN 39232990 Basic Price 27900 TS',
+      'Tax Summary CGST SGST Grand Total',
+      'STCPO STANDARD TERMS AND CONDITIONS Force Majeure Arbitration',
+      'GENERAL TERMS AND CONDITIONS Anti Bribery Confidentiality',
+      'SAFETY INSTRUCTIONS Indemnity Jurisdiction',
+      'DETAILED GUIDELINES Termination',
+      'QC PARAMETERS Size 21.5x42 Weight GMS 240 Micron 18',
+    ];
+    const selected = selectRelevantPdfPages(pages, 8);
+    assert.deepEqual(selected, [1, 2, 3, 8]);
+  });
+
+  it('detects DRAFT/UNAUTHORIZED watermarks and excludes JPS GSTIN in heuristic fallback', () => {
+    const flags = detectWatermarkFlags('WARNING: DRAFT PO - NOT VALID FOR SUPPLY');
+    assert.equal(flags.includes('DRAFT_PO'), true);
+    assert.equal(flags.includes('NOT_VALID_FOR_SUPPLY'), true);
+
+    const draft = extractPoFromTextHeuristic(
+      [
+        'GOODRICH CEREALS LIMITED',
+        'GSTIN: 06AAACG1234K1Z8',
+        'PO No: GCL/2026/916 Date: 18/12/2026',
+        'Vendor: JPS PLASTICS PVT LTD GSTIN: 09AAACJ3433B1Z2',
+        '25 KG BOPP LAMINATED PP BAG 20000 NOS 14.50',
+        'Grand Total: INR 342200.00',
+      ].join('\n'),
+      'PO_916.pdf'
+    );
+    assert.equal(draft.poNumber, 'GCL/2026/916');
+    assert.equal(draft.buyerGstin, '06AAACG1234K1Z8');
+    assert.equal(draft.buyerPan, 'AAACG1234K');
+    assert.equal(draft.items[0].orderedQty, 20000);
+    assert.equal(draft.items[0].uom, 'NOS');
+  });
+
+  it('enforces RBAC, watermark ack, and inline new-customer guardrails on /api/v1/customer-orders', async () => {
+    const validExtract = extractCustomerPoSchema.safeParse({
+      fileName: 'po.pdf',
+      mimeType: 'application/pdf',
+      fileBase64: 'JVBERi0xLjQKJcOkw7zDtsOf',
+    });
+    assert.equal(validExtract.success, true);
+
+    const validOrder = createCustomerOrderSchema.safeParse({
+      poNumber: 'PO-2026-101',
+      poDate: '2026-12-20',
+      inlineNewCustomer: { name: 'Akross Agri Pvt Ltd', gstin: '27AAACA1111B1Z2' },
+      items: [{ sNo: 1, itemDescription: '10kg BOPP Bag', orderedQty: 5000, uom: 'NOS', unitRate: 12 }],
+    });
+    assert.equal(validOrder.success, true);
+
+    const app = await buildApp();
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/customer-orders' })).statusCode, 401);
+
+    const tier3Token = app.jwt.sign({
+      userId: 'u3',
+      empCode: 'OPR002',
+      name: 'Dispatch Opr',
+      tier: 'TIER_3',
+      departmentId: 'd-disp',
+      departmentCode: 'DISPATCH',
+      canViewRates: false,
+    });
+    const tier2Token = app.jwt.sign({
+      userId: 'u2',
+      empCode: 'MGR002',
+      name: 'Dispatch Mgr',
+      tier: 'TIER_2',
+      departmentId: 'd-disp',
+      departmentCode: 'DISPATCH',
+      canViewRates: false,
+    });
+    const adminToken = app.jwt.sign({
+      userId: 'u-admin',
+      empCode: 'OWN001',
+      name: 'Manoj Admin',
+      tier: 'TIER_1',
+      departmentId: 'd-admin',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+
+    // Only Tier 1 Admin can change Gemini API config & only VIEW_RATES roles can view AI billing telemetry
+    const t2AiCfg = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/customer-orders/ai-config',
+      headers: { authorization: `Bearer ${tier2Token}` },
+      payload: { geminiApiKey: 'test-key' },
+    });
+    assert.equal(t2AiCfg.statusCode, 403);
+
+    const t2AiUsage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/customer-orders/ai-usage',
+      headers: { authorization: `Bearer ${tier2Token}` },
+    });
+    assert.equal(t2AiUsage.statusCode, 403);
+
+    // Tier 3 cannot onboard a brand-new Customer directly (requires Tier 1/2 PARTY_CREATE)
+    const t3NewCust = await app.inject({
+      method: 'POST',
+      url: '/api/v1/customer-orders',
+      headers: { authorization: `Bearer ${tier3Token}` },
+      payload: {
+        poNumber: 'PO-NEW-CUST',
+        poDate: '2026-12-20',
+        inlineNewCustomer: { name: 'Unboarded Co' },
+        items: [{ sNo: 1, itemDescription: 'Bag', orderedQty: 100, uom: 'NOS', unitRate: 10 }],
+      },
+    });
+    assert.equal(t3NewCust.statusCode, 403);
+
+    // Confirmed PO with DRAFT watermark warning requires explicit watermarkAck checkbox
+    const unackedWatermark = await app.inject({
+      method: 'POST',
+      url: '/api/v1/customer-orders',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        poNumber: 'PO-DRAFT-MARK',
+        poDate: '2026-12-20',
+        status: 'CONFIRMED',
+        aiWarnings: ['Document watermark / notice detected: DRAFT_PO'],
+        watermarkAck: false,
+        inlineNewCustomer: { name: 'Draft Customer' },
+        items: [{ sNo: 1, itemDescription: 'Bag', orderedQty: 100, uom: 'NOS', unitRate: 10 }],
+      },
+    });
+    assert.equal(unackedWatermark.statusCode, 400);
 
     await app.close();
   });

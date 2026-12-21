@@ -29,6 +29,14 @@ export const DEFAULT_COMPANY_SEED = {
   ].join('\n'),
 };
 
+export function sanitizeCompanyProfile<T extends Record<string, unknown>>(profile: T) {
+  const { geminiApiKey, ...rest } = profile as T & { geminiApiKey?: string | null };
+  return {
+    ...rest,
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim() || geminiApiKey?.trim()),
+  };
+}
+
 export async function getOrSeedCompanyProfile() {
   return prisma.companyProfile.upsert({
     where: { code: 'DEFAULT' },
@@ -43,7 +51,7 @@ export async function companyRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate] },
     async (_request, reply) => {
       const profile = await getOrSeedCompanyProfile();
-      return reply.send({ companyProfile: profile });
+      return reply.send({ companyProfile: sanitizeCompanyProfile(profile) });
     }
   );
 
@@ -106,11 +114,11 @@ export async function companyRoutes(app: FastifyInstance) {
         action: 'COMPANY_PROFILE_UPDATE',
         entityType: 'COMPANY_PROFILE',
         entityId: updated.id,
-        before,
-        after: updated,
+        before: before ? sanitizeCompanyProfile(before) : null,
+        after: sanitizeCompanyProfile(updated),
       });
 
-      return reply.send({ companyProfile: updated });
+      return reply.send({ companyProfile: sanitizeCompanyProfile(updated) });
     }
   );
 }

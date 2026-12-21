@@ -99,6 +99,17 @@ enum NotificationType {
   BAG_STOCK_UPDATED
   TICKET_CREATED
   TICKET_UPDATED
+  CUSTOMER_PO_NEEDS_VERIFY
+  CUSTOMER_PO_CONFIRMED
+}
+
+enum CustomerOrderStatus {
+  DRAFT_REVIEW
+  CONFIRMED
+  IN_PRODUCTION
+  PARTIAL_DISPATCHED
+  COMPLETED
+  CANCELLED
 }
 
 enum TicketCategory {
@@ -170,9 +181,12 @@ model User {
   dispatches        DispatchChallan[]
   notifications     Notification[]
   triggeredAlerts   Notification[]         @relation("NotificationActor")
-  createdTickets    SupportTicket[]        @relation("TicketCreator")
-  assignedTickets   SupportTicket[]        @relation("TicketAssignee")
-  ticketComments    TicketComment[]
+  createdTickets          SupportTicket[]        @relation("TicketCreator")
+  assignedTickets         SupportTicket[]        @relation("TicketAssignee")
+  ticketComments          TicketComment[]
+  uploadedCustomerOrders  CustomerOrder[]        @relation("CustomerOrderUploader")
+  verifiedCustomerOrders  CustomerOrder[]        @relation("CustomerOrderVerifier")
+  aiExtractionLogs        AiExtractionLog[]
 
   @@index([tier, departmentId])
   @@map("users")
@@ -213,9 +227,11 @@ model Item {
   productionInputs  ProductionInput[]
   productionOutputs ProductionOutput[]
   productionWaste   ProductionWastage[]
-  poItems           PurchaseOrderItem[]
-  bagRuns           BagConversionRun[]
-  dispatchItems     DispatchChallanItem[]
+  poItems            PurchaseOrderItem[]
+  bagRuns            BagConversionRun[]
+  dispatchItems      DispatchChallanItem[]
+  customerOrderItems CustomerOrderItem[]
+  customerMappings   CustomerItemMapping[]
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
 
@@ -262,9 +278,11 @@ model Party {
   stockUnits     StockUnit[]
   stockLedgers   StockLedger[]
   productionJobs ProductionJob[]
-  purchaseOrders PurchaseOrder[]
-  bagRuns        BagConversionRun[]
-  dispatches     DispatchChallan[]
+  purchaseOrders   PurchaseOrder[]
+  bagRuns          BagConversionRun[]
+  dispatches       DispatchChallan[]
+  customerOrders   CustomerOrder[]
+  customerMappings CustomerItemMapping[]
   createdAt    DateTime         @default(now()) @map("created_at")
   updatedAt   DateTime         @updatedAt @map("updated_at")
 
@@ -505,6 +523,8 @@ model CompanyProfile {
   defaultPaymentTerms String?  @map("default_payment_terms")
   defaultFreightTerms String?  @map("default_freight_terms")
   defaultPoTerms      String?  @map("default_po_terms")
+  geminiApiKey        String?  @map("gemini_api_key")
+  aiThinkingBudget    Int      @default(0) @map("ai_thinking_budget")
   updatedById         String?  @map("updated_by_id")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
@@ -649,6 +669,8 @@ model DispatchChallan {
   dispatchDate    DateTime              @default(now()) @map("dispatch_date")
   customerId      String                @map("customer_id")
   customer        Party                 @relation(fields: [customerId], references: [id])
+  customerOrderId String?               @map("customer_order_id")
+  customerOrder   CustomerOrder?        @relation(fields: [customerOrderId], references: [id])
   customerName    String                @map("customer_name")
   customerGstin   String?               @map("customer_gstin")
   customerAddress String?               @map("customer_address")
@@ -743,4 +765,143 @@ model TicketComment {
 
   @@index([ticketId, createdAt])
   @@map("ticket_comments")
+}
+
+// ---- MODULE 7: AI CUSTOMER PO INTAKE & SALES ORDERS ----
+
+model CustomerOrderFile {
+  id        String         @id @default(uuid())
+  fileName  String         @map("file_name")
+  mimeType  String         @map("mime_type")
+  sizeBytes Int            @map("size_bytes")
+  fileData  Bytes          @map("file_data")
+  pageCount Int            @default(1) @map("page_count")
+  pagesSent Int[]          @default([]) @map("pages_sent")
+  order     CustomerOrder?
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  @@map("customer_order_files")
+}
+
+model CustomerOrder {
+  id              String                @id @default(uuid())
+  poNumber        String                @map("po_number")
+  poDate          DateTime              @map("po_date")
+  amendmentNo     String                @default("") @map("amendment_no")
+  amendmentDate   DateTime?             @map("amendment_date")
+  deliveryDate    DateTime?             @map("delivery_date")
+  customerId      String                @map("customer_id")
+  customer        Party                 @relation(fields: [customerId], references: [id])
+  buyerNameRaw    String?               @map("buyer_name_raw")
+  buyerGstin      String?               @map("buyer_gstin")
+  buyerAddress    String?               @map("buyer_address")
+  buyerState      String?               @map("buyer_state")
+  shipToAddress   String?               @map("ship_to_address")
+  paymentTerms    String?               @map("payment_terms")
+  incoterms       String?
+  status          CustomerOrderStatus   @default(DRAFT_REVIEW)
+  subtotalAmount  Decimal               @default(0) @db.Decimal(14, 2) @map("subtotal_amount")
+  gstAmount       Decimal               @default(0) @db.Decimal(14, 2) @map("gst_amount")
+  grandTotal      Decimal               @default(0) @db.Decimal(14, 2) @map("grand_total")
+  currency        String                @default("INR")
+  remarks         String?
+  sourceType      String                @default("AI_PDF") @map("source_type")
+  aiConfidence    Decimal?              @db.Decimal(4, 3) @map("ai_confidence")
+  aiModel         String?               @map("ai_model")
+  aiMode          String?               @map("ai_mode")
+  aiWarnings      String[]              @default([]) @map("ai_warnings")
+  aiExtractedRaw  Json?                 @map("ai_extracted_raw")
+  sourceFileId    String?               @unique @map("source_file_id")
+  sourceFile      CustomerOrderFile?    @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  uploadedById    String?               @map("uploaded_by_id")
+  uploadedBy      User?                 @relation("CustomerOrderUploader", fields: [uploadedById], references: [id])
+  verifiedById    String?               @map("verified_by_id")
+  verifiedBy      User?                 @relation("CustomerOrderVerifier", fields: [verifiedById], references: [id])
+  verifiedAt      DateTime?             @map("verified_at")
+  items           CustomerOrderItem[]
+  dispatches      DispatchChallan[]
+  extractionLogs  AiExtractionLog[]
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+
+  @@unique([customerId, poNumber, amendmentNo])
+  @@index([status, poDate])
+  @@map("customer_orders")
+}
+
+model CustomerOrderItem {
+  id              String        @id @default(uuid())
+  orderId         String        @map("order_id")
+  order           CustomerOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sNo             Int           @map("s_no")
+  itemId          String?       @map("item_id")
+  item            Item?         @relation(fields: [itemId], references: [id])
+  buyerItemCode   String?       @map("buyer_item_code")
+  hsnCode         String?       @map("hsn_code")
+  itemDescription String        @map("item_description")
+  orderedQty      Decimal       @db.Decimal(14, 3) @map("ordered_qty")
+  uom             String        @default("NOS")
+  pcsMultiplier   Int           @default(1) @map("pcs_multiplier")
+  totalPcs        Int           @default(0) @map("total_pcs")
+  dispatchedPcs   Int           @default(0) @map("dispatched_pcs")
+  unitRate        Decimal       @default(0) @db.Decimal(12, 4) @map("unit_rate")
+  taxableAmount   Decimal       @default(0) @db.Decimal(14, 2) @map("taxable_amount")
+  gstRate         Decimal       @default(18) @db.Decimal(5, 2) @map("gst_rate")
+  gstAmount       Decimal       @default(0) @db.Decimal(14, 2) @map("gst_amount")
+  lineTotal       Decimal       @default(0) @db.Decimal(14, 2) @map("line_total")
+  deliveryDate    DateTime?     @map("delivery_date")
+  techSpecs       Json          @default("{}") @map("tech_specs")
+
+  @@map("customer_order_items")
+}
+
+model CustomerItemMapping {
+  id              String   @id @default(uuid())
+  customerId      String   @map("customer_id")
+  customer        Party    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  buyerItemCode   String   @map("buyer_item_code")
+  buyerDescSample String?  @map("buyer_desc_sample")
+  itemId          String   @map("item_id")
+  item            Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  defaultUom      String?  @map("default_uom")
+  pcsMultiplier   Int      @default(1) @map("pcs_multiplier")
+  lastRate        Decimal? @db.Decimal(12, 4) @map("last_rate")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([customerId, buyerItemCode])
+  @@map("customer_item_mappings")
+}
+
+model AiExtractionLog {
+  id                String         @id @default(uuid())
+  userId            String?        @map("user_id")
+  user              User?          @relation(fields: [userId], references: [id])
+  customerOrderId   String?        @map("customer_order_id")
+  customerOrder     CustomerOrder? @relation(fields: [customerOrderId], references: [id], onDelete: SetNull)
+  fileName          String         @map("file_name")
+  mimeType          String         @map("mime_type")
+  fileSizeBytes     Int            @default(0) @map("file_size_bytes")
+  pageCount         Int            @default(1) @map("page_count")
+  pagesSentCount    Int            @default(1) @map("pages_sent_count")
+  aiModel           String         @map("ai_model")
+  aiMode            String         @map("ai_mode")
+  thinkingBudget    Int            @default(0) @map("thinking_budget")
+  status            String         @default("SUCCESS")
+  errorMessage      String?        @map("error_message")
+  latencyMs         Int            @default(0) @map("latency_ms")
+  promptTokens      Int            @default(0) @map("prompt_tokens")
+  candidatesTokens  Int            @default(0) @map("candidates_tokens")
+  thoughtsTokens    Int            @default(0) @map("thoughts_tokens")
+  cachedTokens      Int            @default(0) @map("cached_tokens")
+  totalTokens       Int            @default(0) @map("total_tokens")
+  usdToInr          Decimal        @default(86.0) @db.Decimal(8, 2) @map("usd_to_inr")
+  estimatedCostUsd  Decimal        @default(0) @db.Decimal(12, 6) @map("estimated_cost_usd")
+  estimatedCostInr  Decimal        @default(0) @db.Decimal(12, 4) @map("estimated_cost_inr")
+  extractedPoNumber String?        @map("extracted_po_number")
+  extractedBuyer    String?        @map("extracted_buyer")
+  createdAt         DateTime       @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([aiMode, createdAt])
+  @@map("ai_extraction_logs")
 }

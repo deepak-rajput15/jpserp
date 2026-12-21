@@ -30,6 +30,8 @@ import {
   erpControlClass,
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { calcFilmRollMtr, PlasticFilmRollsEditor, type FilmRollDraft } from './erp/PlasticFilmRollsEditor';
+import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
 
 type SubTab = 'stock' | 'inward' | 'outward' | 'return' | 'ledger';
 
@@ -73,12 +75,6 @@ function computeRollWeightAndMtr(params: {
   };
 }
 
-const SHORT_INWARD_CAT_LABELS: Record<string, string> = {
-  LAMINATED_FABRIC_PARTY_KP: 'Party KP Lam',
-  LAMINATION_ON_KP: 'KP Lamination',
-  UNLAM_FABRIC_PURCHASE: 'Unlam (Pur)',
-};
-
 function getCountFieldMeta(categoryCode?: string): { label: string; unit: string } {
   const cat = CATEGORY_BY_CODE.get(categoryCode || '');
   switch (cat?.secondaryUom) {
@@ -110,6 +106,8 @@ interface StockSummaryRow {
   displayName: string;
   aliases?: string[];
   poDescriptions?: string[];
+  attributes?: Record<string, unknown>;
+  minStockAlert?: number;
   baseUom: string;
   categoryCode: string;
   categoryName: string;
@@ -207,7 +205,8 @@ interface PartyOption {
 export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [subTab, setSubTab] = useState<SubTab>('stock');
   const [stockMode, setStockMode] = useState<'units' | 'summary'>('units');
-  const [catFilter, setCatFilter] = useState('ALL');
+  const [stockCatCode, setStockCatCode] = useState('');
+  const [stockSubType, setStockSubType] = useState('ALL');
   const [search, setSearch] = useState('');
   const [onlyWithStock, setOnlyWithStock] = useState(true);
 
@@ -218,6 +217,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   const [allItems, setAllItems] = useState<ItemOption[]>([]);
   const [vendors, setVendors] = useState<PartyOption[]>([]);
+  const [manufacturers, setManufacturers] = useState<PartyOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -229,7 +229,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [inDate, setInDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [inVendorId, setInVendorId] = useState('');
   const [showAllInVendors, setShowAllInVendors] = useState(false);
-  const [inCompany, setInCompany] = useState('');
+  const [inManufacturerId, setInManufacturerId] = useState('');
+  const [showAllInManufacturers, setShowAllInManufacturers] = useState(false);
   const [inChallan, setInChallan] = useState('');
   const [inRollNo, setInRollNo] = useState('');
   const [inGross, setInGross] = useState('');
@@ -237,25 +238,41 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [inMtrMode, setInMtrMode] = useState<'AUTO' | 'MANUAL'>('MANUAL');
   const [inMtr, setInMtr] = useState('');
   const [inNos, setInNos] = useState('1');
+  const [inFilmRolls, setInFilmRolls] = useState<FilmRollDraft[]>([{ rollNo: '', netKg: '', mtr: '' }]);
   const [inRate, setInRate] = useState('');
   const [inRemarks, setInRemarks] = useState('');
 
-  // Outward form
-  const [outUnitId, setOutUnitId] = useState('');
+  // Outward form (Category -> Sub-Type -> Item -> multi-roll checklist)
+  interface OutwardRollPick {
+    selected: boolean;
+    issueKg: string;
+    issueMtr: string;
+    issueNos: string;
+    balanceRoll: boolean;
+  }
+  const [activeOutwardUnits, setActiveOutwardUnits] = useState<StockUnitRow[]>([]);
+  const [outCatCode, setOutCatCode] = useState('ALL');
+  const [outSubType, setOutSubType] = useState('ALL');
+  const [outItemId, setOutItemId] = useState('');
+  const [outRollSelections, setOutRollSelections] = useState<Record<string, OutwardRollPick>>({});
   const [outDate, setOutDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [outIssueKg, setOutIssueKg] = useState('');
-  const [outIssueMtr, setOutIssueMtr] = useState('');
-  const [outIssueNos, setOutIssueNos] = useState('0');
-  const [outBalanceRoll, setOutBalanceRoll] = useState(true);
   const [outDept, setOutDept] = useState<DepartmentCode>('LAMINATION_PRINTING');
   const [outJobName, setOutJobName] = useState('');
   const [outUsedIn, setOutUsedIn] = useState('');
   const [outRemarks, setOutRemarks] = useState('');
 
-  // Production Balance Return form
+  // Production Balance Return form (multi-roll for both Original Roll & By-Item Film)
+  interface ReturnRollPick {
+    selected: boolean;
+    grossKg: string;
+    coreKg: string;
+    netKg: string;
+    mtr: string;
+    nosCount: string;
+  }
   const [returnableUnits, setReturnableUnits] = useState<StockUnitRow[]>([]);
   const [retMode, setRetMode] = useState<'UNIT' | 'ITEM'>('UNIT');
-  const [retUnitId, setRetUnitId] = useState('');
+  const [retRollSelections, setRetRollSelections] = useState<Record<string, ReturnRollPick>>({});
   const [retCatCode, setRetCatCode] = useState('ALL');
   const [retSubType, setRetSubType] = useState('ALL');
   const [retItemId, setRetItemId] = useState('');
@@ -268,26 +285,160 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [retMtrMode, setRetMtrMode] = useState<'AUTO' | 'MANUAL'>('MANUAL');
   const [retMtr, setRetMtr] = useState('');
   const [retNos, setRetNos] = useState('1');
+  const [retFilmRolls, setRetFilmRolls] = useState<FilmRollDraft[]>([
+    { rollNo: '', netKg: '', mtr: '' },
+  ]);
   const [retRemarks, setRetRemarks] = useState('');
 
   const canInward = hasPermission(user, 'INWARD_CREATE');
   const canOutward = hasPermission(user, 'OUTWARD_CREATE');
-  const unitsPagination = usePagination(units, 25);
-  const matrixPagination = usePagination(stockRows, 25);
+
+  interface GroupedActiveStockRow {
+    itemId: string;
+    item: StockUnitRow['item'];
+    units: StockUnitRow[];
+    totalNetKg: number;
+    totalGrossKg: number;
+    totalCoreKg: number;
+    totalMtr: number;
+    totalNos: number;
+    sources: string[];
+    challans: Array<{ label: string; isReturn: boolean }>;
+    poDesc: { poNumber?: string | null; desc: string } | null;
+    rates: string[];
+    statuses: Set<StockUnitRow['status']>;
+  }
+
+  const stockSubTypeConfig = stockCatCode ? getCategorySubTypeConfig(stockCatCode) : null;
+
+  function buildGroupedUnits(list: StockUnitRow[]): GroupedActiveStockRow[] {
+    const map = new Map<string, GroupedActiveStockRow>();
+    for (const u of list) {
+      let g = map.get(u.item.id);
+      if (!g) {
+        g = {
+          itemId: u.item.id,
+          item: u.item,
+          units: [],
+          totalNetKg: 0,
+          totalGrossKg: 0,
+          totalCoreKg: 0,
+          totalMtr: 0,
+          totalNos: 0,
+          sources: [],
+          challans: [],
+          poDesc: null,
+          rates: [],
+          statuses: new Set(),
+        };
+        map.set(u.item.id, g);
+      }
+      g.units.push(u);
+      g.totalNetKg += Number(u.remainingNetKg || 0);
+      g.totalGrossKg += Number(u.grossKg || 0);
+      g.totalCoreKg += Number(u.coreKg || 0);
+      g.totalMtr += Number(u.remainingMtr || 0);
+      g.totalNos += Number(u.remainingNos || 0);
+      const src = u.vendor?.name || u.companyName || '';
+      if (src && !g.sources.includes(src)) g.sources.push(src);
+      if (u.challanNo) {
+        const isRet = Boolean(u.companyName?.startsWith('RETURN:'));
+        if (!g.challans.some((c) => c.label === u.challanNo && c.isReturn === isRet)) {
+          g.challans.push({ label: u.challanNo, isReturn: isRet });
+        }
+      }
+      const receipt = u.poReceipts?.[0];
+      if (
+        !g.poDesc &&
+        receipt?.poItem?.descriptionOverride &&
+        receipt.poItem.descriptionOverride !== u.item.displayName
+      ) {
+        g.poDesc = { poNumber: receipt.po?.poNumber, desc: receipt.poItem.descriptionOverride };
+      }
+      if (u.ratePerKg && !g.rates.includes(u.ratePerKg)) g.rates.push(u.ratePerKg);
+      g.statuses.add(u.status);
+    }
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      units: [...g.units].sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })),
+      totalNetKg: Number(g.totalNetKg.toFixed(3)),
+      totalGrossKg: Number(g.totalGrossKg.toFixed(3)),
+      totalCoreKg: Number(g.totalCoreKg.toFixed(3)),
+      totalMtr: Number(g.totalMtr.toFixed(2)),
+    }));
+  }
+
+  const allGroupedCategoryStock = stockCatCode ? buildGroupedUnits(units) : [];
+  const groupedActiveStock =
+    stockSubTypeConfig && stockSubType !== 'ALL'
+      ? allGroupedCategoryStock.filter((g) =>
+          matchesCategorySubType(
+            g.item.attributes,
+            stockSubTypeConfig.categoryCode,
+            stockSubTypeConfig.fieldKey,
+            stockSubType
+          )
+        )
+      : allGroupedCategoryStock;
+  const filteredMatrixRows = !stockCatCode
+    ? []
+    : stockSubTypeConfig && stockSubType !== 'ALL'
+      ? stockRows.filter((r) =>
+          matchesCategorySubType(
+            r.attributes,
+            stockSubTypeConfig.categoryCode,
+            stockSubTypeConfig.fieldKey,
+            stockSubType
+          )
+        )
+      : stockRows;
+
+  const stockSubTypeCounts: Record<string, number> = {};
+  if (stockSubTypeConfig) {
+    for (const opt of stockSubTypeConfig.options) {
+      stockSubTypeCounts[opt] =
+        stockMode === 'units'
+          ? allGroupedCategoryStock.filter((g) =>
+              matchesCategorySubType(
+                g.item.attributes,
+                stockSubTypeConfig.categoryCode,
+                stockSubTypeConfig.fieldKey,
+                opt
+              )
+            ).length
+          : stockRows.filter((r) =>
+              matchesCategorySubType(
+                r.attributes,
+                stockSubTypeConfig.categoryCode,
+                stockSubTypeConfig.fieldKey,
+                opt
+              )
+            ).length;
+    }
+  }
+
+  const unitsPagination = usePagination(groupedActiveStock, 25);
+  const matrixPagination = usePagination(filteredMatrixRows, 25);
   const ledgerPagination = usePagination(ledger, 25);
 
-  async function loadStockData() {
+  async function loadStockData(catOverride?: string) {
+    const activeCat = catOverride !== undefined ? catOverride : stockCatCode;
+    if (!activeCat) {
+      setStockRows([]);
+      setUnits([]);
+      return;
+    }
     setLoading(true);
     try {
       const qs = new URLSearchParams();
-      if (catFilter !== 'ALL') qs.set('categoryCode', catFilter);
+      qs.set('categoryCode', activeCat);
       if (search.trim()) qs.set('q', search.trim());
       if (onlyWithStock) qs.set('onlyWithStock', 'true');
 
       const [stockRes, unitRes] = await Promise.all([
         apiFetch<{ stock: StockSummaryRow[] }>(`/api/v1/inventory/stock?${qs.toString()}`),
         apiFetch<{ units: StockUnitRow[] }>(
-          `/api/v1/inventory/units?status=ACTIVE&limit=1000${catFilter !== 'ALL' ? `&categoryCode=${catFilter}` : ''}${search.trim() ? `&q=${encodeURIComponent(search.trim())}` : ''}`
+          `/api/v1/inventory/units?status=ACTIVE&limit=1000&categoryCode=${activeCat}${search.trim() ? `&q=${encodeURIComponent(search.trim())}` : ''}`
         ),
       ]);
       setStockRows(stockRes.stock);
@@ -306,7 +457,6 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     try {
       const qs = new URLSearchParams();
       if (ledgerType !== 'ALL') qs.set('movementType', ledgerType);
-      if (catFilter !== 'ALL') qs.set('categoryCode', catFilter);
       if (search.trim()) qs.set('q', search.trim());
       qs.set('limit', '1000');
       const res = await apiFetch<{ entries: LedgerRow[] }>(`/api/v1/inventory/ledger?${qs.toString()}`);
@@ -321,12 +471,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   async function loadFormCatalogs() {
     try {
-      const [itemsRes, partyRes] = await Promise.all([
+      const [itemsRes, vendorRes, mfrRes] = await Promise.all([
         apiFetch<{ items: ItemOption[] }>('/api/v1/items?limit=500'),
         apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=VENDOR'),
+        apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=MANUFACTURER'),
       ]);
       setAllItems(itemsRes.items);
-      setVendors(partyRes.parties);
+      setVendors(vendorRes.parties);
+      setManufacturers(mfrRes.parties);
     } catch {
       // handled in form
     }
@@ -336,15 +488,26 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     loadFormCatalogs();
   }, []);
 
+  async function loadOutwardUnits() {
+    try {
+      const res = await apiFetch<{ units: StockUnitRow[] }>('/api/v1/inventory/units?status=ACTIVE&limit=1000');
+      setActiveOutwardUnits(res.units);
+    } catch {
+      // handled cleanly via UI
+    }
+  }
+
   useEffect(() => {
-    if (subTab === 'stock' || subTab === 'outward') {
+    if (subTab === 'stock') {
       loadStockData();
+    } else if (subTab === 'outward') {
+      loadOutwardUnits();
     } else if (subTab === 'return') {
       loadReturnableUnits();
     } else if (subTab === 'ledger') {
       loadLedger();
     }
-  }, [subTab, catFilter, onlyWithStock, ledgerType]);
+  }, [subTab, stockCatCode, onlyWithStock, ledgerType]);
 
   async function loadReturnableUnits() {
     try {
@@ -388,34 +551,44 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
   }));
 
-  const rmMatchedVendors = vendors.filter((v) =>
-    (v.suppliedCategories ?? []).includes(inCatCode)
+  function buildRmPartyOptions(
+    parties: PartyOption[],
+    catCode: string,
+    showAll: boolean,
+    tagPrefix: string
+  ) {
+    const matched = parties.filter((p) => (p.suppliedCategories ?? []).includes(catCode));
+    const sorted = (showAll ? parties : matched).slice().sort((a, b) => {
+      const aMatch = (a.suppliedCategories ?? []).includes(catCode) ? 0 : 1;
+      const bMatch = (b.suppliedCategories ?? []).includes(catCode) ? 0 : 1;
+      return aMatch - bMatch || a.name.localeCompare(b.name);
+    });
+    const options = sorted.map((p) => {
+      const rmTags = (p.suppliedCategories ?? [])
+        .map((c) => CATEGORY_BY_CODE.get(c)?.name ?? c)
+        .join(', ');
+      return {
+        value: p.id,
+        label: p.name,
+        sublabel: [p.partyCode, rmTags ? `${tagPrefix}: ${rmTags}` : null].filter(Boolean).join(' • '),
+      };
+    });
+    return { matched, options };
+  }
+
+  const { matched: rmMatchedVendors, options: vendorOptions } = buildRmPartyOptions(
+    vendors,
+    inCatCode,
+    showAllInVendors,
+    'Supplies'
   );
-  const activeInVendors = (showAllInVendors ? vendors : rmMatchedVendors).slice().sort((a, b) => {
-    const aMatch = (a.suppliedCategories ?? []).includes(inCatCode) ? 0 : 1;
-    const bMatch = (b.suppliedCategories ?? []).includes(inCatCode) ? 0 : 1;
-    return aMatch - bMatch || a.name.localeCompare(b.name);
-  });
-
-  const vendorOptions = activeInVendors.map((v) => {
-    const rmTags = (v.suppliedCategories ?? [])
-      .map((c) => {
-        const cat = CATEGORY_BY_CODE.get(c);
-        return cat ? cat.name : c;
-      })
-      .join(', ');
-    return {
-      value: v.id,
-      label: v.name,
-      sublabel: [v.partyCode, rmTags ? `Supplies: ${rmTags}` : null].filter(Boolean).join(' • '),
-    };
-  });
-
-  const rollOptions = units.map((u) => ({
-    value: u.id,
-    label: `[${u.rollNo}] ${u.item.displayName}`,
-    sublabel: `${Number(u.remainingNetKg)} kg avail • ${u.status}`,
-  }));
+  const { matched: rmMatchedManufacturers, options: manufacturerOptions } = buildRmPartyOptions(
+    manufacturers,
+    inCatCode,
+    showAllInManufacturers,
+    'Mfrs'
+  );
+  const selectedInManufacturer = manufacturers.find((m) => m.id === inManufacturerId);
 
   const selectedInCat = CATEGORY_BY_CODE.get(inCatCode);
   const selectedInItem = allItems.find((i) => i.id === inItemId);
@@ -439,12 +612,123 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     manualMtrStr: inMtr,
   });
 
-  const selectedOutUnit = units.find((u) => u.id === outUnitId);
-  const outAvailKg = Number(selectedOutUnit?.remainingNetKg ?? 0);
-  const outAvailMtr = Number(selectedOutUnit?.remainingMtr ?? 0);
+  const isFilmInward = inCatCode === 'PLASTIC_FILM';
+  const filmInTotalNet = Number(
+    inFilmRolls.reduce((s, r) => s + (Number(r.netKg) || 0), 0).toFixed(3)
+  );
+  const filmInTotalMtr = Number(
+    inFilmRolls
+      .reduce((s, r) => {
+        const net = Number(r.netKg) || 0;
+        const m =
+          inEffectiveMtrMode === 'AUTO' && selectedInGmsPerMtr > 0 && net > 0
+            ? Number(((net * 1000) / selectedInGmsPerMtr).toFixed(2))
+            : Number(r.mtr) || 0;
+        return s + m;
+      }, 0)
+      .toFixed(2)
+  );
+
+  // Outward multi-roll cascading filters & totals
+  const outCatCounts: Record<string, number> = {};
+  for (const u of activeOutwardUnits) {
+    const code = u.item.category.code;
+    outCatCounts[code] = (outCatCounts[code] || 0) + 1;
+  }
+  const outCategoryTabs = KEY_CATEGORIES.filter(
+    (c, idx) => idx < 17 || (outCatCounts[c.code] || 0) > 0
+  );
+  const outSubTypeConfig =
+    outCatCode !== 'ALL' ? getCategorySubTypeConfig(outCatCode) : null;
+  const outUnitsByCat =
+    outCatCode === 'ALL'
+      ? activeOutwardUnits
+      : activeOutwardUnits.filter((u) => u.item.category.code === outCatCode);
+  const outSubTypeCounts: Record<string, number> = {};
+  if (outSubTypeConfig) {
+    for (const opt of outSubTypeConfig.options) {
+      outSubTypeCounts[opt] = outUnitsByCat.filter((u) =>
+        matchesCategorySubType(
+          u.item.attributes,
+          outSubTypeConfig.categoryCode,
+          outSubTypeConfig.fieldKey,
+          opt
+        )
+      ).length;
+    }
+  }
+  const outUnitsBySubType =
+    outSubTypeConfig && outSubType !== 'ALL'
+      ? outUnitsByCat.filter((u) =>
+          matchesCategorySubType(
+            u.item.attributes,
+            outSubTypeConfig.categoryCode,
+            outSubTypeConfig.fieldKey,
+            outSubType
+          )
+        )
+      : outUnitsByCat;
+
+  const outItemGroupMap = new Map<
+    string,
+    { item: StockUnitRow['item']; count: number; totalKg: number; totalMtr: number }
+  >();
+  for (const u of outUnitsBySubType) {
+    const prev = outItemGroupMap.get(u.item.id);
+    const remKg = Number(u.remainingNetKg) || 0;
+    const remMtr = Number(u.remainingMtr) || 0;
+    if (prev) {
+      prev.count += 1;
+      prev.totalKg = Number((prev.totalKg + remKg).toFixed(3));
+      prev.totalMtr = Number((prev.totalMtr + remMtr).toFixed(2));
+    } else {
+      outItemGroupMap.set(u.item.id, {
+        item: u.item,
+        count: 1,
+        totalKg: remKg,
+        totalMtr: remMtr,
+      });
+    }
+  }
+  const outItemOptions = Array.from(outItemGroupMap.values())
+    .sort((a, b) => a.item.displayName.localeCompare(b.item.displayName))
+    .map(({ item, count, totalKg, totalMtr }) => ({
+      value: item.id,
+      label: item.displayName,
+      sublabel: `${count} Roll${count > 1 ? 's' : ''} • ${totalKg.toLocaleString()} kg${
+        totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''
+      } • ${item.skuCode}`,
+    }));
+
+  const outItemUnits = (
+    outItemId
+      ? activeOutwardUnits.filter((u) => u.item.id === outItemId)
+      : []
+  )
+    .slice()
+    .sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+
+  const outSelectedItemSummary = outItemId ? outItemGroupMap.get(outItemId) : undefined;
   const outSupportsMtr =
-    !selectedOutUnit || categorySupportsMeters(selectedOutUnit.item.category.code) || outAvailMtr > 0;
-  const outClosingKg = Math.max(0, Number((outAvailKg - (Number(outIssueKg) || 0)).toFixed(3)));
+    outItemUnits.length === 0 ||
+    categorySupportsMeters(outItemUnits[0]?.item.category.code) ||
+    outItemUnits.some((u) => Number(u.remainingMtr) > 0);
+  const outTotalAvailKg = Number(
+    outItemUnits.reduce((s, u) => s + (Number(u.remainingNetKg) || 0), 0).toFixed(3)
+  );
+  const outTotalAvailMtr = Number(
+    outItemUnits.reduce((s, u) => s + (Number(u.remainingMtr) || 0), 0).toFixed(2)
+  );
+  const outSelectedLines = outItemUnits
+    .map((u) => ({ unit: u, pick: outRollSelections[u.id] }))
+    .filter((x): x is { unit: StockUnitRow; pick: OutwardRollPick } => Boolean(x.pick?.selected));
+  const outTotalIssueKg = Number(
+    outSelectedLines.reduce((s, x) => s + (Number(x.pick.issueKg) || 0), 0).toFixed(3)
+  );
+  const outTotalIssueMtr = Number(
+    outSelectedLines.reduce((s, x) => s + (Number(x.pick.issueMtr) || 0), 0).toFixed(2)
+  );
+  const outClosingKg = Math.max(0, Number((outTotalAvailKg - outTotalIssueKg).toFixed(3)));
 
   // Balance return derived helpers (Category -> Sub-Type -> Item -> Roll cascading filter)
   const retUnitCatCounts: Record<string, number> = {};
@@ -507,15 +791,6 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     ? retUnitsBySubType.filter((u) => u.item.id === retItemId)
     : retUnitsBySubType;
 
-  const returnUnitOptions = retFilteredUnits.map((u) => {
-    const issuedKg = Math.max(0, Number((Number(u.initialNetKg) - Number(u.remainingNetKg)).toFixed(3)));
-    return {
-      value: u.id,
-      label: `[${u.rollNo}] ${u.item.displayName}`,
-      sublabel: `Issued: ${issuedKg} kg • Rem: ${Number(u.remainingNetKg)} kg • ${u.status}`,
-    };
-  });
-
   // In UNIT mode, offer unique items present in matching returnable rolls; in ITEM mode, offer catalog items
   const retUnitItemRollCounts = new Map<string, number>();
   const retUnitItemMap = new Map<string, StockUnitRow['item']>();
@@ -550,15 +825,22 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
         }));
 
-  const selectedRetUnit = returnableUnits.find((u) => u.id === retUnitId);
+  const retSelectedUnitEntries =
+    retMode === 'UNIT'
+      ? retFilteredUnits
+          .map((u) => ({ unit: u, pick: retRollSelections[u.id] }))
+          .filter((x): x is { unit: StockUnitRow; pick: ReturnRollPick } => Boolean(x.pick?.selected))
+      : [];
+  const firstSelectedRetUnit = retSelectedUnitEntries[0]?.unit;
   const selectedRetManualItem = allItems.find((i) => i.id === retItemId);
+  const retIsFilmByItem = retMode === 'ITEM' && retEffectiveCatForItems === 'PLASTIC_FILM';
   const retActiveCatCode =
     retMode === 'UNIT'
-      ? selectedRetUnit?.item.category.code || (retCatCode !== 'ALL' ? retCatCode : '')
+      ? firstSelectedRetUnit?.item.category.code || (retCatCode !== 'ALL' ? retCatCode : '')
       : retEffectiveCatForItems;
   const retActiveGmsPerMtr = Number(
     (retMode === 'UNIT'
-      ? selectedRetUnit?.item.attributes?.gmsPerMtr ?? selectedRetManualItem?.attributes?.gmsPerMtr
+      ? firstSelectedRetUnit?.item.attributes?.gmsPerMtr ?? selectedRetManualItem?.attributes?.gmsPerMtr
       : selectedRetManualItem?.attributes?.gmsPerMtr) || 0
   );
   const {
@@ -579,63 +861,254 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     mtrMode: retMtrMode,
     manualMtrStr: retMtr,
   });
-  const retMaxReturnableKg =
-    retMode === 'UNIT' && selectedRetUnit
-      ? Math.max(0, Number((Number(selectedRetUnit.initialNetKg) - Number(selectedRetUnit.remainingNetKg)).toFixed(3)))
-      : null;
-  const retExceedsIssued =
-    retMaxReturnableKg !== null && retNetPreview > retMaxReturnableKg + 0.001;
 
-  function jumpToIssueUnit(unit: StockUnitRow) {
+  function getRetUnitRowCalc(u: StockUnitRow, pick?: ReturnRollPick) {
+    const isFilm = u.item.category.code === 'PLASTIC_FILM';
+    const supportsMtr = categorySupportsMeters(u.item.category.code);
+    const gms = Number(u.item.attributes?.gmsPerMtr || 0);
+    const issuedKg = Math.max(0, Number((Number(u.initialNetKg) - Number(u.remainingNetKg)).toFixed(3)));
+    const grossKg = isFilm ? 0 : Number(pick?.grossKg) || 0;
+    const coreKg = isFilm ? 0 : Number(pick?.coreKg) || 0;
+    const netKg = isFilm
+      ? Math.max(0, Number((Number(pick?.netKg) || 0).toFixed(3)))
+      : Math.max(0, Number((grossKg - coreKg).toFixed(3)));
+    const mtr = !supportsMtr
+      ? 0
+      : retMtrMode === 'AUTO' && gms > 0
+        ? netKg > 0
+          ? Number(calcFilmRollMtr(netKg, gms)) || 0
+          : 0
+        : Math.max(0, Number((Number(pick?.mtr) || 0).toFixed(2)));
+    const exceeds = netKg > issuedKg + 0.001;
+    return { isFilm, supportsMtr, gms, issuedKg, grossKg, coreKg, netKg, mtr, exceeds };
+  }
+
+  const retUnitAnySupportsMtr =
+    retSelectedUnitEntries.length > 0
+      ? retSelectedUnitEntries.some((x) => categorySupportsMeters(x.unit.item.category.code))
+      : retFilteredUnits.some((u) => categorySupportsMeters(u.item.category.code));
+  const retUnitAnyCanAutoMtr =
+    retSelectedUnitEntries.length > 0
+      ? retSelectedUnitEntries.some(
+          (x) => categorySupportsMeters(x.unit.item.category.code) && Number(x.unit.item.attributes?.gmsPerMtr || 0) > 0
+        )
+      : retFilteredUnits.some(
+          (u) => categorySupportsMeters(u.item.category.code) && Number(u.item.attributes?.gmsPerMtr || 0) > 0
+        );
+  const retUnitShowNonFilmWt =
+    retSelectedUnitEntries.length > 0
+      ? retSelectedUnitEntries.some((x) => x.unit.item.category.code !== 'PLASTIC_FILM')
+      : retFilteredUnits.some((u) => u.item.category.code !== 'PLASTIC_FILM');
+  const retUnitTotalNetKg = Number(
+    retSelectedUnitEntries.reduce((s, { unit, pick }) => s + getRetUnitRowCalc(unit, pick).netKg, 0).toFixed(3)
+  );
+  const retUnitTotalMtr = Number(
+    retSelectedUnitEntries.reduce((s, { unit, pick }) => s + getRetUnitRowCalc(unit, pick).mtr, 0).toFixed(2)
+  );
+  const retUnitAnyExceeds = retSelectedUnitEntries.some(
+    ({ unit, pick }) => getRetUnitRowCalc(unit, pick).exceeds
+  );
+  const filmRetTotalNet = Number(
+    retFilmRolls.reduce((s, r) => s + (Number(r.netKg) || 0), 0).toFixed(3)
+  );
+  const filmRetTotalMtr = Number(
+    retFilmRolls
+      .reduce((s, r) => {
+        const m =
+          retEffectiveMtrMode === 'AUTO' && retActiveGmsPerMtr > 0
+            ? Number(calcFilmRollMtr(Number(r.netKg) || 0, retActiveGmsPerMtr)) || 0
+            : Number(r.mtr) || 0;
+        return s + m;
+      }, 0)
+      .toFixed(2)
+  );
+
+  function makeFullRollPick(unit: StockUnitRow): OutwardRollPick {
+    return {
+      selected: true,
+      issueKg: String(Number(unit.remainingNetKg)),
+      issueMtr: Number(unit.remainingMtr) > 0 ? String(Number(unit.remainingMtr)) : '',
+      issueNos: String(Math.max(1, Number(unit.remainingNos) || 1)),
+      balanceRoll: false,
+    };
+  }
+
+  function jumpToIssueGroup(groupUnits: StockUnitRow[]) {
+    const first = groupUnits[0];
+    if (!first) return;
     setBanner(null);
-    setOutUnitId(unit.id);
-    setOutIssueKg('');
-    setOutIssueMtr('');
-    setOutIssueNos('0');
-    setOutBalanceRoll(true);
+    setOutCatCode(first.item.category.code);
+    setOutSubType('ALL');
+    setOutItemId(first.item.id);
+    setOutRollSelections(
+      groupUnits.length === 1 ? { [first.id]: makeFullRollPick(first) } : {}
+    );
     setSubTab('outward');
+  }
+
+  function toggleOutwardRoll(unit: StockUnitRow, checked?: boolean) {
+    setOutRollSelections((prev) => {
+      const cur = prev[unit.id];
+      const nextChecked = checked !== undefined ? checked : !cur?.selected;
+      if (!nextChecked) {
+        const copy = { ...prev };
+        delete copy[unit.id];
+        return copy;
+      }
+      return {
+        ...prev,
+        [unit.id]: cur?.selected ? cur : makeFullRollPick(unit),
+      };
+    });
+  }
+
+  function selectOutwardRollCount(rawCount: string) {
+    const cnt = Math.max(0, Math.min(outItemUnits.length, Math.floor(Number(rawCount) || 0)));
+    const next: Record<string, OutwardRollPick> = {};
+    for (let i = 0; i < cnt; i += 1) {
+      const u = outItemUnits[i];
+      next[u.id] = outRollSelections[u.id]?.selected
+        ? outRollSelections[u.id]
+        : makeFullRollPick(u);
+    }
+    setOutRollSelections(next);
+  }
+
+  function updateOutwardRollWeight(unit: StockUnitRow, nextKgStr: string) {
+    const availKg = Number(unit.remainingNetKg) || 0;
+    const availMtr = Number(unit.remainingMtr) || 0;
+    const gmsPerMtr = Number(unit.item.attributes?.gmsPerMtr || 0);
+    const enteredKg = Number(nextKgStr) || 0;
+    const isPartial = enteredKg > 0 && enteredKg < availKg - 0.001;
+    let nextMtrStr = '';
+    if (enteredKg > 0) {
+      if (gmsPerMtr > 0) {
+        nextMtrStr = calcFilmRollMtr(enteredKg, gmsPerMtr);
+      } else if (availMtr > 0 && availKg > 0) {
+        nextMtrStr = String(Number(((enteredKg / availKg) * availMtr).toFixed(2)));
+      }
+    }
+    setOutRollSelections((prev) => ({
+      ...prev,
+      [unit.id]: {
+        selected: true,
+        issueKg: nextKgStr,
+        issueMtr: nextMtrStr,
+        issueNos: prev[unit.id]?.issueNos ?? String(Math.max(1, Number(unit.remainingNos) || 1)),
+        balanceRoll: isPartial,
+      },
+    }));
   }
 
   function resetInwardForm() {
     setInGross('');
     setInCore('');
     setInMtr('');
+    setInFilmRolls([{ rollNo: '', netKg: '', mtr: '' }]);
     setInRollNo('');
     setInChallan('');
     setInRate('');
     setInRemarks('');
   }
 
+  function handleInCategoryChange(nextCatCode: string) {
+    setInCatCode(nextCatCode);
+    setInSubType('ALL');
+    setInItemId('');
+    setShowAllInVendors(false);
+    if (inVendorId) {
+      const cur = vendors.find((v) => v.id === inVendorId);
+      if (!(cur?.suppliedCategories ?? []).includes(nextCatCode)) setInVendorId('');
+    }
+    setShowAllInManufacturers(false);
+    if (inManufacturerId) {
+      const curMfr = manufacturers.find((m) => m.id === inManufacturerId);
+      if (!(curMfr?.suppliedCategories ?? []).includes(nextCatCode)) setInManufacturerId('');
+    }
+    setInMtr('');
+    setInMtrMode('MANUAL');
+  }
+
+  function handleInSubTypeChange(opt: string) {
+    setInSubType(opt);
+    if (opt !== 'ALL' && inItemId && inSubTypeConfig) {
+      const cur = inCatItems.find((x) => x.id === inItemId);
+      if (
+        cur &&
+        !matchesCategorySubType(cur.attributes, inSubTypeConfig.categoryCode, inSubTypeConfig.fieldKey, opt)
+      ) {
+        setInItemId('');
+      }
+    }
+  }
+
+  function handleInMtrModeChange(m: 'AUTO' | 'MANUAL') {
+    setInMtrMode(m);
+    if (m === 'AUTO' && selectedInGmsPerMtr > 0) {
+      setInFilmRolls((prev) =>
+        prev.map((r) => ({
+          ...r,
+          mtr:
+            Number(r.netKg) > 0
+              ? calcFilmRollMtr(Number(r.netKg), selectedInGmsPerMtr)
+              : r.mtr,
+        }))
+      );
+    }
+  }
+
   async function submitInward(e: React.FormEvent) {
     e.preventDefault();
     setBanner(null);
+    if (isFilmInward) {
+      const invalidIdx = inFilmRolls.findIndex((r) => !(Number(r.netKg) > 0));
+      if (invalidIdx !== -1) {
+        setBanner({ type: 'err', text: `Roll #${invalidIdx + 1}: Please enter Net Weight (> 0 kg).` });
+        return;
+      }
+    }
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ unit: { rollNo: string; initialNetKg: string } }>(
-        '/api/v1/inventory/inward',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            entryDate: inDate,
-            itemId: inItemId,
-            vendorId: inVendorId || null,
-            companyName: inCompany,
-            challanNo: inChallan,
-            rollNo: inRollNo,
-            grossKg: inGrossNum,
-            coreKg: inCoreNum,
-            mtrMode: inEffectiveMtrMode,
-            mtr: inAutoMtrPreview,
-            nosCount: Number(inNos) || 1,
-            balanceRoll: true,
-            ratePerKg: user.effectiveCanViewRates && inRate ? Number(inRate) : null,
-            remarks: inRemarks,
-          }),
-        }
-      );
+      const payloadRolls = isFilmInward
+        ? inFilmRolls.map((r) => {
+            const netKg = Number(r.netKg);
+            const mtr =
+              inEffectiveMtrMode === 'AUTO' && selectedInGmsPerMtr > 0
+                ? Number(((netKg * 1000) / selectedInGmsPerMtr).toFixed(2))
+                : Number(r.mtr) || 0;
+            return { rollNo: r.rollNo.trim(), netKg, mtr };
+          })
+        : undefined;
+
+      const res = await apiFetch<{
+        unit: { rollNo: string; initialNetKg: string };
+        count?: number;
+      }>('/api/v1/inventory/inward', {
+        method: 'POST',
+        body: JSON.stringify({
+          entryDate: inDate,
+          itemId: inItemId,
+          vendorId: inVendorId || null,
+          companyName: selectedInManufacturer?.name || '',
+          challanNo: inChallan,
+          rollNo: isFilmInward ? '' : inRollNo,
+          grossKg: isFilmInward ? 0 : inGrossNum,
+          coreKg: isFilmInward ? 0 : inCoreNum,
+          mtrMode: inEffectiveMtrMode,
+          mtr: isFilmInward ? filmInTotalMtr : inAutoMtrPreview,
+          nosCount: isFilmInward ? inFilmRolls.length : Number(inNos) || 1,
+          balanceRoll: true,
+          ratePerKg: user.effectiveCanViewRates && inRate ? Number(inRate) : null,
+          remarks: inRemarks,
+          rolls: payloadRolls,
+        }),
+      });
       setBanner({
         type: 'ok',
-        text: `Inward GRN Saved! Roll/Lot: ${res.unit.rollNo} (${res.unit.initialNetKg} kg Net)`,
+        text:
+          (res.count ?? 1) > 1
+            ? `Inward GRN Saved! ${res.count} Rolls bifurcated (${filmInTotalNet} kg Net total • first: ${res.unit.rollNo})`
+            : `Inward GRN Saved! Roll/Lot: ${res.unit.rollNo} (${res.unit.initialNetKg} kg Net)`,
       });
       resetInwardForm();
       await loadStockData();
@@ -649,36 +1122,62 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   async function submitOutward(e: React.FormEvent) {
     e.preventDefault();
     setBanner(null);
+    if (outSelectedLines.length === 0) {
+      setBanner({ type: 'err', text: 'Please select at least 1 available roll to issue.' });
+      return;
+    }
+    for (const { unit, pick } of outSelectedLines) {
+      const kg = Number(pick.issueKg);
+      const avail = Number(unit.remainingNetKg);
+      if (!Number.isFinite(kg) || kg <= 0) {
+        setBanner({ type: 'err', text: `Roll ${unit.rollNo}: Enter Issue Weight (> 0 kg).` });
+        return;
+      }
+      if (kg > avail + 0.0001) {
+        setBanner({ type: 'err', text: `Roll ${unit.rollNo}: Issue Weight (${kg} kg) exceeds available (${avail} kg).` });
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const res = await apiFetch<{
         updatedUnit: { rollNo: string; remainingNetKg: string; status: string };
+        count?: number;
       }>('/api/v1/inventory/outward', {
         method: 'POST',
         body: JSON.stringify({
           entryDate: outDate,
-          stockUnitId: outUnitId,
-          issueKg: Number(outIssueKg),
-          issueMtr: Number(outIssueMtr) || 0,
-          issueNos: Number(outIssueNos) || 0,
-          balanceRoll: outBalanceRoll,
+          items: outSelectedLines.map(({ unit, pick }) => {
+            const avail = Number(unit.remainingNetKg) || 0;
+            const kg = Number(pick.issueKg);
+            return {
+              stockUnitId: unit.id,
+              issueKg: kg,
+              issueMtr: Number(pick.issueMtr) || 0,
+              issueNos: Number(pick.issueNos) || 0,
+              balanceRoll: avail - kg > 0.001,
+            };
+          }),
           departmentCode: outDept,
           jobName: outJobName,
           usedIn: outUsedIn,
           remarks: outRemarks,
         }),
       });
+      const cnt = res.count ?? outSelectedLines.length;
       setBanner({
         type: 'ok',
-        text: `Issued from ${res.updatedUnit.rollNo} to ${outDept} (${res.updatedUnit.status} • Rem: ${res.updatedUnit.remainingNetKg} kg)`,
+        text:
+          cnt > 1
+            ? `Issued ${cnt} Rolls (${outTotalIssueKg} kg) to ${outDept} • Job: ${outJobName}`
+            : `Issued from ${res.updatedUnit.rollNo} (${outTotalIssueKg} kg) to ${outDept} (${res.updatedUnit.status} • Rem: ${res.updatedUnit.remainingNetKg} kg)`,
       });
-      setOutUnitId('');
-      setOutIssueKg('');
-      setOutIssueMtr('');
+      setOutRollSelections({});
       setOutJobName('');
       setOutUsedIn('');
       setOutRemarks('');
-      await loadStockData();
+      await Promise.all([loadOutwardUnits(), loadStockData()]);
     } catch (err) {
       setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Outward failed' });
     } finally {
@@ -686,25 +1185,112 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     }
   }
 
-  function selectReturnUnit(val: string) {
-    setRetUnitId(val);
-    setRetMtr('');
-    const picked = returnableUnits.find((u) => u.id === val);
-    const gms = Number(picked?.item.attributes?.gmsPerMtr || 0);
-    setRetMtrMode(
-      gms > 0 && categorySupportsMeters(picked?.item.category.code) ? 'AUTO' : 'MANUAL'
-    );
-    const lastOut = picked?.ledgerEntries?.[0];
+  function makeEmptyReturnPick(): ReturnRollPick {
+    return { selected: true, grossKg: '', coreKg: '', netKg: '', mtr: '', nosCount: '1' };
+  }
+
+  function syncReturnMetaFromUnit(picked: StockUnitRow) {
+    const gms = Number(picked.item.attributes?.gmsPerMtr || 0);
+    if (gms > 0 && categorySupportsMeters(picked.item.category.code)) {
+      setRetMtrMode('AUTO');
+    }
+    const lastOut = picked.ledgerEntries?.[0];
     if (lastOut?.departmentCode && lastOut.departmentCode in DEPARTMENT_LABELS) {
       setRetDept(lastOut.departmentCode as DepartmentCode);
     }
-    if (lastOut?.jobName) {
+    if (lastOut?.jobName && !retJobName.trim()) {
       setRetJobName(lastOut.jobName);
     }
   }
 
+  function toggleReturnRoll(unit: StockUnitRow, checked?: boolean) {
+    const isCurrentlyEmpty = retSelectedUnitEntries.length === 0;
+    setRetRollSelections((prev) => {
+      const cur = prev[unit.id];
+      const nextChecked = checked !== undefined ? checked : !cur?.selected;
+      if (!nextChecked) {
+        const copy = { ...prev };
+        delete copy[unit.id];
+        return copy;
+      }
+      return {
+        ...prev,
+        [unit.id]: cur?.selected ? cur : makeEmptyReturnPick(),
+      };
+    });
+    if ((checked ?? !retRollSelections[unit.id]?.selected) && isCurrentlyEmpty) {
+      syncReturnMetaFromUnit(unit);
+    }
+  }
+
+  function selectReturnRollCount(rawCount: string) {
+    const cnt = Math.max(0, Math.min(retFilteredUnits.length, Math.floor(Number(rawCount) || 0)));
+    const next: Record<string, ReturnRollPick> = {};
+    for (let i = 0; i < cnt; i += 1) {
+      const u = retFilteredUnits[i];
+      next[u.id] = retRollSelections[u.id]?.selected
+        ? retRollSelections[u.id]
+        : makeEmptyReturnPick();
+    }
+    setRetRollSelections(next);
+    if (cnt > 0 && retSelectedUnitEntries.length === 0) {
+      syncReturnMetaFromUnit(retFilteredUnits[0]);
+    }
+  }
+
+  function updateReturnRollField(u: StockUnitRow, patch: Partial<ReturnRollPick>) {
+    const isFilm = u.item.category.code === 'PLASTIC_FILM';
+    const supportsMtr = categorySupportsMeters(u.item.category.code);
+    const gms = Number(u.item.attributes?.gmsPerMtr || 0);
+    setRetRollSelections((prev) => {
+      const base = prev[u.id] || makeEmptyReturnPick();
+      const updated: ReturnRollPick = { ...base, ...patch, selected: true };
+      const netKg = isFilm
+        ? Number(updated.netKg) || 0
+        : Math.max(0, (Number(updated.grossKg) || 0) - (Number(updated.coreKg) || 0));
+      if (supportsMtr && retMtrMode === 'AUTO' && gms > 0 && patch.mtr === undefined) {
+        updated.mtr = netKg > 0 ? calcFilmRollMtr(netKg, gms) : '';
+      }
+      return { ...prev, [u.id]: updated };
+    });
+  }
+
+  function handleRetMtrModeChange(nextMode: 'AUTO' | 'MANUAL') {
+    setRetMtrMode(nextMode);
+    if (nextMode !== 'AUTO') return;
+    if (retMode === 'ITEM' && retIsFilmByItem && retActiveGmsPerMtr > 0) {
+      setRetFilmRolls((prev) =>
+        prev.map((r) => ({
+          ...r,
+          mtr: Number(r.netKg) > 0 ? calcFilmRollMtr(Number(r.netKg) || 0, retActiveGmsPerMtr) : '',
+        }))
+      );
+    } else if (retMode === 'UNIT') {
+      setRetRollSelections((prev) => {
+        const next: Record<string, ReturnRollPick> = {};
+        for (const [id, pick] of Object.entries(prev)) {
+          const u = returnableUnits.find((row) => row.id === id);
+          if (!u) {
+            next[id] = pick;
+            continue;
+          }
+          const isFilm = u.item.category.code === 'PLASTIC_FILM';
+          const gms = Number(u.item.attributes?.gmsPerMtr || 0);
+          const netKg = isFilm
+            ? Number(pick.netKg) || 0
+            : Math.max(0, (Number(pick.grossKg) || 0) - (Number(pick.coreKg) || 0));
+          next[id] =
+            categorySupportsMeters(u.item.category.code) && gms > 0
+              ? { ...pick, mtr: netKg > 0 ? calcFilmRollMtr(netKg, gms) : '' }
+              : pick;
+        }
+        return next;
+      });
+    }
+  }
+
   function resetReturnForm() {
-    setRetUnitId('');
+    setRetRollSelections({});
     setRetItemId('');
     setRetRollNo('');
     setRetJobName('');
@@ -712,36 +1298,138 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     setRetCore('');
     setRetMtr('');
     setRetNos('1');
+    setRetFilmRolls([{ rollNo: '', netKg: '', mtr: '' }]);
     setRetRemarks('');
   }
 
   async function submitReturn(e: React.FormEvent) {
     e.preventDefault();
     setBanner(null);
+
+    let payload: Record<string, unknown>;
+    let returnedTotalKg = 0;
+
+    if (retMode === 'UNIT') {
+      if (retSelectedUnitEntries.length === 0) {
+        setBanner({ type: 'err', text: 'Please select at least 1 returned roll from the table.' });
+        return;
+      }
+      const itemsPayload = [];
+      for (const { unit, pick } of retSelectedUnitEntries) {
+        const calc = getRetUnitRowCalc(unit, pick);
+        if (calc.netKg <= 0) {
+          setBanner({
+            type: 'err',
+            text: calc.isFilm
+              ? `Enter Net Weight (> 0 Kg) for roll ${unit.rollNo}.`
+              : `Enter Gross Weight greater than Core Kg for roll ${unit.rollNo}.`,
+          });
+          return;
+        }
+        if (calc.exceeds) {
+          setBanner({
+            type: 'err',
+            text: `Return weight (${calc.netKg} kg) exceeds issued max (${calc.issuedKg} kg) on roll ${unit.rollNo}.`,
+          });
+          return;
+        }
+        itemsPayload.push({
+          stockUnitId: unit.id,
+          ...(calc.isFilm
+            ? { netKg: calc.netKg, grossKg: 0, coreKg: 0 }
+            : { grossKg: calc.grossKg, coreKg: calc.coreKg }),
+          mtr: calc.mtr,
+          nosCount: Math.max(1, Number(pick.nosCount) || 1),
+        });
+        returnedTotalKg += calc.netKg;
+      }
+      returnedTotalKg = Number(returnedTotalKg.toFixed(3));
+      payload = {
+        entryDate: retDate,
+        departmentCode: retDept,
+        jobName: retJobName,
+        mtrMode: retUnitAnyCanAutoMtr ? retMtrMode : 'MANUAL',
+        remarks: retRemarks,
+        items: itemsPayload,
+      };
+    } else if (retIsFilmByItem) {
+      if (!retItemId) {
+        setBanner({ type: 'err', text: 'Please select a Plastic Film specification.' });
+        return;
+      }
+      const invalidIdx = retFilmRolls.findIndex((r) => !(Number(r.netKg) > 0));
+      if (invalidIdx !== -1 || retFilmRolls.length === 0) {
+        setBanner({
+          type: 'err',
+          text: `Enter valid Net Weight (> 0 Kg) for Roll #${invalidIdx === -1 ? 1 : invalidIdx + 1}.`,
+        });
+        return;
+      }
+      returnedTotalKg = filmRetTotalNet;
+      payload = {
+        entryDate: retDate,
+        itemId: retItemId,
+        departmentCode: retDept,
+        jobName: retJobName,
+        mtrMode: retEffectiveMtrMode,
+        remarks: retRemarks,
+        rolls: retFilmRolls.map((r) => {
+          const nKg = Number(Number(r.netKg).toFixed(3));
+          const m =
+            retEffectiveMtrMode === 'AUTO' && retActiveGmsPerMtr > 0
+              ? Number(calcFilmRollMtr(nKg, retActiveGmsPerMtr)) || 0
+              : Number(r.mtr) || 0;
+          return {
+            rollNo: r.rollNo.trim() ? r.rollNo.trim().toUpperCase() : undefined,
+            netKg: nKg,
+            mtr: m,
+          };
+        }),
+      };
+    } else {
+      if (!retItemId) {
+        setBanner({ type: 'err', text: 'Please select a Material / Specification.' });
+        return;
+      }
+      if (retGrossNum <= retCoreNum || retNetPreview <= 0) {
+        setBanner({ type: 'err', text: 'Gross Weight must be greater than Core / Tare Kg.' });
+        return;
+      }
+      returnedTotalKg = retNetPreview;
+      payload = {
+        entryDate: retDate,
+        itemId: retItemId,
+        rollNo: retRollNo,
+        departmentCode: retDept,
+        jobName: retJobName,
+        grossKg: retGrossNum,
+        coreKg: retCoreNum,
+        mtrMode: retEffectiveMtrMode,
+        mtr: retAutoMtrPreview,
+        nosCount: Number(retNos) || 1,
+        remarks: retRemarks,
+      };
+    }
+
     setSubmitting(true);
     try {
       const res = await apiFetch<{
         updatedUnit: { rollNo: string; remainingNetKg: string; status: string };
+        updatedUnits?: Array<{ rollNo: string; remainingNetKg: string }>;
+        count?: number;
       }>('/api/v1/inventory/return', {
         method: 'POST',
-        body: JSON.stringify({
-          entryDate: retDate,
-          stockUnitId: retMode === 'UNIT' ? retUnitId : null,
-          itemId: retMode === 'ITEM' ? retItemId : null,
-          rollNo: retMode === 'ITEM' ? retRollNo : '',
-          departmentCode: retDept,
-          jobName: retJobName,
-          grossKg: retGrossNum,
-          coreKg: retCoreNum,
-          mtrMode: retEffectiveMtrMode,
-          mtr: retAutoMtrPreview,
-          nosCount: Number(retNos) || 1,
-          remarks: retRemarks,
-        }),
+        body: JSON.stringify(payload),
       });
+      const returnedUnits = res.updatedUnits?.length ? res.updatedUnits : [res.updatedUnit];
       setBanner({
         type: 'ok',
-        text: `Balance Roll Returned! ${res.updatedUnit.rollNo} (+${retNetPreview} kg back in Store • Closing: ${res.updatedUnit.remainingNetKg} kg)`,
+        text:
+          returnedUnits.length > 1
+            ? `Balance Returns Saved! ${returnedUnits.length} rolls (${returnedUnits
+                .map((u) => u.rollNo)
+                .join(', ')}) • +${returnedTotalKg} kg back in Store`
+            : `Balance Roll Returned! ${res.updatedUnit.rollNo} (+${returnedTotalKg} kg back in Store • Closing: ${res.updatedUnit.remainingNetKg} kg)`,
       });
       resetReturnForm();
       await Promise.all([loadStockData(), loadReturnableUnits()]);
@@ -804,7 +1492,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   stockMode === 'units' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                Active Rolls / Lots ({units.length})
+                Live Stock{stockCatCode ? ` (${groupedActiveStock.length} RM • ${groupedActiveStock.reduce((s, g) => s + g.units.length, 0)} Lots)` : ''}
               </button>
               <button
                 onClick={() => {
@@ -815,55 +1503,111 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   stockMode === 'summary' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                Item Closing Matrix ({stockRows.length})
+                Item Closing Matrix{stockCatCode ? ` (${filteredMatrixRows.length})` : ''}
               </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 justify-end">
               <ErpSelect
                 uiSize="sm"
-                value={catFilter}
-                onChange={(e) => setCatFilter(e.target.value)}
-                wrapperClassName="min-w-[165px] max-w-[200px]"
+                value={stockCatCode}
+                onChange={(e) => {
+                  setStockCatCode(e.target.value);
+                  setStockSubType('ALL');
+                }}
+                wrapperClassName="min-w-[165px] max-w-[205px]"
               >
-                <option value="ALL">All Categories</option>
+                <option value="">-- Select Category --</option>
                 {KEY_CATEGORIES.map((c) => (
                   <option key={c.code} value={c.code}>{c.name}</option>
                 ))}
               </ErpSelect>
-              {stockMode === 'summary' && (
+              {stockSubTypeConfig && (
+                <ErpSelect
+                  uiSize="sm"
+                  value={stockSubType}
+                  onChange={(e) => {
+                    setStockSubType(e.target.value);
+                    unitsPagination.resetPage();
+                    matrixPagination.resetPage();
+                  }}
+                  wrapperClassName="min-w-[140px] max-w-[180px]"
+                >
+                  <option value="ALL">
+                    All {stockSubTypeConfig.label} ({stockMode === 'units' ? allGroupedCategoryStock.length : stockRows.length})
+                  </option>
+                  {stockSubTypeConfig.options.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt} ({stockSubTypeCounts[opt] ?? 0})
+                    </option>
+                  ))}
+                </ErpSelect>
+              )}
+              {stockMode === 'summary' && stockCatCode && (
                 <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer px-1.5 whitespace-nowrap">
                   <input type="checkbox" checked={onlyWithStock} onChange={(e) => setOnlyWithStock(e.target.checked)} className="accent-indigo-600" />
                   Stock &gt; 0
                 </label>
               )}
-              <div className="relative w-48 sm:w-52">
+              <div className="relative w-44 sm:w-52">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && loadStockData()}
+                  onKeyDown={(e) => e.key === 'Enter' && stockCatCode && loadStockData()}
                   placeholder="Search Roll No, Item, PO Desc..."
                   className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
                 />
               </div>
-              <button onClick={loadStockData} className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
+              <button
+                type="button"
+                disabled={!stockCatCode}
+                onClick={() => loadStockData()}
+                className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-slate-700 cursor-pointer"
+              >
                 Filter
               </button>
             </div>
           </div>
 
-          {stockMode === 'units' ? (
-            <ErpTableCard pagination={unitsPagination} itemLabel="active rolls">
+          {!stockCatCode ? (
+            <div className="flex-1 min-h-[260px] bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-6 flex flex-col items-center justify-center text-center">
+              <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center mb-3">
+                <Boxes className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Select a Category (or Sub-Category) to View Live Stock
+              </h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-md">
+                Pick a material category below or from the dropdown above to display active rolls, remaining weights, and closing stock balances.
+              </p>
+              <div className="flex flex-wrap justify-center gap-1.5 mt-4 max-w-3xl">
+                {KEY_CATEGORIES.map((c) => (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => {
+                      setStockCatCode(c.code);
+                      setStockSubType('ALL');
+                    }}
+                    className="h-7 px-3 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-xs font-semibold text-slate-700 hover:text-indigo-700 transition-colors cursor-pointer"
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : stockMode === 'units' ? (
+            <ErpTableCard pagination={unitsPagination} itemLabel="active stock items">
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead className={ERP_STICKY_THEAD_CLS}>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                    <th className="py-2.5 px-3 font-semibold">Roll / Lot No</th>
+                    <th className="py-2.5 px-3 font-semibold">S/N &amp; Roll / Lot</th>
                     <th className="py-2.5 px-3 font-semibold">Item &amp; Category</th>
                     <th className="py-2.5 px-3 font-semibold">Vendor / Source</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Remaining Net</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Mtr / Nos</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Rolls / Mtr</th>
                     {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
                     <th className="py-2.5 px-3 font-semibold">Status</th>
                     {canOutward && <th className="py-2.5 px-3 font-semibold text-right">Action</th>}
@@ -871,25 +1615,64 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
-                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading active units...</td></tr>
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading active stock...</td></tr>
                   ) : unitsPagination.pagedItems.length === 0 ? (
-                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">No active rolls found.</td></tr>
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-400">No active stock found.</td></tr>
                   ) : (
-                    unitsPagination.pagedItems.map((u) => (
-                      <tr key={u.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono text-xs font-bold text-indigo-700">{u.rollNo}</td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-900">{u.item.displayName}</div>
-                          <div className="text-[11px] text-slate-500">{u.item.category.name}</div>
-                          {u.poReceipts?.[0]?.poItem?.descriptionOverride &&
-                            u.poReceipts[0].poItem.descriptionOverride !== u.item.displayName && (
-                              <div className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800">
-                                PO Desc ({u.poReceipts[0].po?.poNumber || 'PO'}): {u.poReceipts[0].poItem.descriptionOverride}
-                              </div>
+                    unitsPagination.pagedItems.map((g, rowIdx) => {
+                      const singleUnit = g.units.length === 1 ? g.units[0] : null;
+                      const rollWord =
+                        g.item.category.code === 'PLASTIC_FILM' || g.totalMtr > 0
+                          ? 'Roll'
+                          : 'Lot';
+                      const primaryTooltipLabel =
+                        g.totalMtr > 0 || g.units.length > 1 || g.item.category.code === 'PLASTIC_FILM'
+                          ? `${g.units.length} ${rollWord}${g.units.length > 1 ? 's' : ''}`
+                          : `${g.totalNos} nos`;
+                      const secondaryTooltipLabel =
+                        g.totalMtr > 0
+                          ? `${g.totalMtr.toLocaleString()} m`
+                          : g.units.length > 1 && g.totalNos > 0
+                            ? `${g.totalNos} nos`
+                            : undefined;
+                      const statusLabel =
+                        g.statuses.size === 1
+                          ? Array.from(g.statuses)[0]
+                          : 'PARTIAL';
+
+                      return (
+                      <tr key={g.itemId} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                              {unitsPagination.startIndex + rowIdx + 1}.
+                            </span>
+                            {singleUnit ? (
+                              <span className="font-bold text-indigo-700">{singleUnit.rollNo}</span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 font-bold text-indigo-700 whitespace-nowrap">
+                                {g.units.length} Rolls
+                              </span>
                             )}
-                          {u.item.aliases && u.item.aliases.length > 0 && (
+                          </div>
+                          {!singleUnit && (
+                            <div className="text-[10.5px] text-slate-400 truncate max-w-[180px] mt-0.5">
+                              {g.units.slice(0, 3).map((u) => u.rollNo).join(', ')}
+                              {g.units.length > 3 ? ` +${g.units.length - 3}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900">{g.item.displayName}</div>
+                          <div className="text-[11px] text-slate-500">{g.item.category.name}</div>
+                          {g.poDesc && (
+                            <div className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800">
+                              PO Desc ({g.poDesc.poNumber || 'PO'}): {g.poDesc.desc}
+                            </div>
+                          )}
+                          {g.item.aliases && g.item.aliases.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-0.5">
-                              {u.item.aliases.map((al) => (
+                              {g.item.aliases.map((al) => (
                                 <span
                                   key={al}
                                   className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono text-indigo-700"
@@ -900,51 +1683,75 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600">
-                          {u.vendor?.name || u.companyName || '—'}
-                          {u.challanNo && (
+                        <td className="py-2.5 px-3 text-xs text-slate-600" title={g.sources.join(', ')}>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span>{g.sources[0] || '—'}</span>
+                            {g.sources.length > 1 && (
+                              <span className="px-1.5 py-0 rounded bg-slate-100 text-[10px] font-semibold text-slate-500">
+                                +{g.sources.length - 1}
+                              </span>
+                            )}
+                          </div>
+                          {g.challans.length === 1 && (
                             <div className="text-[11px] text-slate-400">
-                              {u.companyName?.startsWith('RETURN:') ? `Job/Ref: ${u.challanNo}` : `Ch: ${u.challanNo}`}
+                              {g.challans[0].isReturn ? `Job/Ref: ${g.challans[0].label}` : `Ch: ${g.challans[0].label}`}
+                            </div>
+                          )}
+                          {g.challans.length > 1 && (
+                            <div className="text-[11px] text-slate-400">
+                              {g.challans.length} challans/refs
                             </div>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           <div className="font-bold text-emerald-700">
-                            {Number(u.remainingNetKg).toLocaleString()} kg
+                            {g.totalNetKg.toLocaleString()} kg
                           </div>
-                          {Number(u.coreKg) > 0 && (
+                          {singleUnit && Number(singleUnit.coreKg) > 0 && (
                             <div className="text-[10px] font-normal text-slate-400">
-                              Gross {Number(u.grossKg)} − Core {Number(u.coreKg)}
+                              Gross {Number(singleUnit.grossKg)} − Core {Number(singleUnit.coreKg)}
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums">
-                          {Number(u.remainingMtr) > 0 ? `${Number(u.remainingMtr).toLocaleString()} m` : `${u.remainingNos} nos`}
+                        <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums">
+                          <RollsDetailsTooltip
+                            rolls={g.units}
+                            primaryText={primaryTooltipLabel}
+                            secondaryText={secondaryTooltipLabel}
+                            totalKg={g.totalNetKg}
+                            totalMtr={g.totalMtr}
+                            rowIdx={rowIdx}
+                          />
                         </td>
                         {user.effectiveCanViewRates && (
                           <td className="py-2.5 px-3 text-right font-mono text-xs">
-                            {u.ratePerKg ? `₹${u.ratePerKg}` : '—'}
+                            {g.rates.length === 0
+                              ? '—'
+                              : g.rates.length === 1
+                                ? `₹${g.rates[0]}`
+                                : `₹${g.rates[0]} (+${g.rates.length - 1})`}
                           </td>
                         )}
                         <td className="py-2.5 px-3">
                           <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                            u.status === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                            statusLabel === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
                           }`}>
-                            {u.status}
+                            {statusLabel}
                           </span>
                         </td>
                         {canOutward && (
                           <td className="py-2.5 px-3 text-right">
                             <button
-                              onClick={() => jumpToIssueUnit(u)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                              onClick={() => jumpToIssueGroup(g.units)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
                             >
                               <Send className="w-3 h-3" /> Issue
                             </button>
                           </td>
                         )}
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1034,100 +1841,54 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             compact
             onSubmit={submitInward}
           >
-            <ErpFormSection step={1} compact title="Select Material Category & Item">
-              <div className="flex flex-wrap gap-1">
-                {KEY_CATEGORIES.slice(0, 17).map((c) => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    title={c.name}
-                    onClick={() => {
-                      setInCatCode(c.code);
-                      setInSubType('ALL');
-                      setInItemId('');
-                      setShowAllInVendors(false);
-                      if (inVendorId) {
-                        const cur = vendors.find((v) => v.id === inVendorId);
-                        if (!(cur?.suppliedCategories ?? []).includes(c.code)) {
-                          setInVendorId('');
-                        }
-                      }
-                      setInMtr('');
-                      setInMtrMode('MANUAL');
-                    }}
-                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
-                      inCatCode === c.code
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
+            <ErpFormSection step={1} compact title="Material & Receipt Details">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Material Category" required className="md:col-span-3">
+                  <ErpSelect
+                    required
+                    value={inCatCode}
+                    onChange={(e) => handleInCategoryChange(e.target.value)}
+                    className="!h-9 !text-xs"
                   >
-                    {SHORT_INWARD_CAT_LABELS[c.code] || c.name}
-                  </button>
-                ))}
-              </div>
+                    <optgroup label="Raw Materials (KEY 1–8)">
+                      {KEY_CATEGORIES.slice(0, 17)
+                        .filter((c) => c.group === 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>{c.name}</option>
+                        ))}
+                    </optgroup>
+                    <optgroup label="WIP, Fabrics &amp; Other">
+                      {KEY_CATEGORIES.slice(0, 17)
+                        .filter((c) => c.group !== 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>{c.name}</option>
+                        ))}
+                    </optgroup>
+                  </ErpSelect>
+                </ErpField>
 
-              {inSubTypeConfig && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mr-1">
-                    {inSubTypeConfig.label}:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setInSubType('ALL')}
-                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer ${
-                      inSubType === 'ALL'
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    All ({inCatItems.length})
-                  </button>
-                  {inSubTypeConfig.options.map((opt) => {
-                    const cnt = inSubTypeCounts[opt] ?? 0;
-                    const active = inSubType === opt;
-                    return (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => {
-                          setInSubType(opt);
-                          if (inItemId) {
-                            const cur = inCatItems.find((x) => x.id === inItemId);
-                            if (
-                              cur &&
-                              !matchesCategorySubType(
-                                cur.attributes,
-                                inSubTypeConfig.categoryCode,
-                                inSubTypeConfig.fieldKey,
-                                opt
-                              )
-                            ) {
-                              setInItemId('');
-                            }
-                          }
-                        }}
-                        className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 ${
-                          active
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50'
-                        }`}
-                      >
-                        <span>{opt}</span>
-                        <span
-                          className={`px-1 rounded-full text-[9.5px] font-mono ${
-                            active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {cnt}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                {inSubTypeConfig && (
+                  <ErpField label={inSubTypeConfig.label} className="md:col-span-2">
+                    <ErpSelect
+                      value={inSubType}
+                      onChange={(e) => handleInSubTypeChange(e.target.value)}
+                      className="!h-9 !text-xs"
+                    >
+                      <option value="ALL">All ({inCatItems.length})</option>
+                      {inSubTypeConfig.options.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt} ({inSubTypeCounts[opt] ?? 0})
+                        </option>
+                      ))}
+                    </ErpSelect>
+                  </ErpField>
+                )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                <ErpField label="Material / Specification" required>
+                <ErpField
+                  label="Material / Specification"
+                  required
+                  className={inSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
+                >
                   <ErpSearchSelect
                     required
                     options={inFilteredItems}
@@ -1144,7 +1905,20 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       const chosenGmsPerMtr = Number(chosen?.attributes?.gmsPerMtr || 0);
                       setInMtrMode(chosenGmsPerMtr > 0 ? 'AUTO' : 'MANUAL');
                       if (chosen?.attributes?.manufacturer && typeof chosen.attributes.manufacturer === 'string') {
-                        setInCompany(chosen.attributes.manufacturer);
+                        const mfrLower = chosen.attributes.manufacturer.trim().toLowerCase();
+                        const matchedMfr =
+                          manufacturers.find((m) => m.name.toLowerCase() === mfrLower) ||
+                          manufacturers.find(
+                            (m) =>
+                              m.name.toLowerCase().includes(mfrLower) ||
+                              mfrLower.includes(m.name.toLowerCase())
+                          );
+                        if (matchedMfr) {
+                          setInManufacturerId(matchedMfr.id);
+                          if (!(matchedMfr.suppliedCategories ?? []).includes(inCatCode)) {
+                            setShowAllInManufacturers(true);
+                          }
+                        }
                       }
                       if (user.effectiveCanViewRates && chosen?.attributes?.presentPrice) {
                         setInRate(String(chosen.attributes.presentPrice));
@@ -1155,16 +1929,24 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     }}
                   />
                 </ErpField>
-                <ErpField label="Inward Date" required>
+
+                <ErpField label="Inward Date" required className="md:col-span-2">
                   <ErpInput type="date" required value={inDate} onChange={(e) => setInDate(e.target.value)} className="!h-9 !text-xs" />
                 </ErpField>
               </div>
             </ErpFormSection>
 
-            <ErpFormSection step={2} compact title="Supplier, Challan & Lot Identity">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <ErpFormSection step={2} compact title="Supplier, Brand, Challan & Rate">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
                 <ErpField
                   label="Vendor / Supplier"
+                  className={
+                    isFilmInward
+                      ? user.effectiveCanViewRates
+                        ? 'lg:col-span-4'
+                        : 'lg:col-span-5'
+                      : 'lg:col-span-3'
+                  }
                   hint={
                     vendors.length > rmMatchedVendors.length ? (
                       <button
@@ -1195,63 +1977,101 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     onChange={setInVendorId}
                   />
                 </ErpField>
-                <ErpField label="Company / Mfd Brand">
-                  <ErpInput type="text" value={inCompany} onChange={(e) => setInCompany(e.target.value)} placeholder="e.g. UFLEX / RELIANCE" className="!h-9 !text-xs" />
+
+                <ErpField
+                  label="Company / Mfd Brand"
+                  className={
+                    isFilmInward
+                      ? user.effectiveCanViewRates
+                        ? 'lg:col-span-3'
+                        : 'lg:col-span-4'
+                      : 'lg:col-span-3'
+                  }
+                  hint={
+                    manufacturers.length > rmMatchedManufacturers.length || inManufacturerId ? (
+                      <span className="inline-flex items-center gap-2">
+                        {manufacturers.length > rmMatchedManufacturers.length && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllInManufacturers((s) => !s)}
+                            className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                          >
+                            {showAllInManufacturers
+                              ? `RM Only (${rmMatchedManufacturers.length})`
+                              : `Show All (${manufacturers.length})`}
+                          </button>
+                        )}
+                        {inManufacturerId && (
+                          <button
+                            type="button"
+                            onClick={() => setInManufacturerId('')}
+                            className="text-[11px] font-semibold text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </span>
+                    ) : rmMatchedManufacturers.length > 0 ? (
+                      `${rmMatchedManufacturers.length} ${selectedInCat?.name || 'RM'}`
+                    ) : undefined
+                  }
+                >
+                  <ErpSearchSelect
+                    options={manufacturerOptions}
+                    value={inManufacturerId}
+                    className="!h-9 !text-xs"
+                    placeholder={
+                      manufacturers.length === 0
+                        ? 'No manufacturers in Vendors & Parties'
+                        : showAllInManufacturers
+                          ? `Search all ${manufacturers.length} manufacturers...`
+                          : rmMatchedManufacturers.length > 0
+                            ? `Search ${rmMatchedManufacturers.length} ${selectedInCat?.name || 'RM'} manufacturer${rmMatchedManufacturers.length > 1 ? 's' : ''}...`
+                            : `No ${selectedInCat?.name || 'RM'} mfr tagged (click Show All)`
+                    }
+                    onChange={setInManufacturerId}
+                  />
                 </ErpField>
-                <ErpField label="Challan / Bill No">
+
+                <ErpField
+                  label="Challan / Bill No"
+                  className={isFilmInward ? 'lg:col-span-3' : 'lg:col-span-3'}
+                >
                   <ErpInput type="text" value={inChallan} onChange={(e) => setInChallan(e.target.value)} placeholder="CH-1042" className="!h-9 !text-xs" />
                 </ErpField>
-                <ErpField label="Roll / Lot No" hint="Auto if blank">
-                  <ErpInput type="text" value={inRollNo} onChange={(e) => setInRollNo(e.target.value)} placeholder="Auto: RL-YYYYMMDD-XXXX" className="uppercase font-mono !h-9 !text-xs" />
-                </ErpField>
+
+                {isFilmInward ? (
+                  user.effectiveCanViewRates && (
+                    <ErpField label="Purchase Rate" className="lg:col-span-2">
+                      <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
+                    </ErpField>
+                  )
+                ) : (
+                  <ErpField label="Roll / Lot No" hint="Auto if blank" className="lg:col-span-3">
+                    <ErpInput type="text" value={inRollNo} onChange={(e) => setInRollNo(e.target.value)} placeholder="Auto: RL-YYYYMMDD-XXXX" className="uppercase font-mono !h-9 !text-xs" />
+                  </ErpField>
+                )}
               </div>
             </ErpFormSection>
 
             <ErpFormSection
               step={3}
               compact
-              title={inSupportsMtr ? 'Weight, Roll Length & Rate' : 'Weight, Quantity & Rate'}
+              title={
+                isFilmInward
+                  ? 'Plastic Film Roll Bifurcation (Net Weight & Length)'
+                  : inSupportsMtr
+                    ? 'Weight, Roll Length & Rate'
+                    : 'Weight, Quantity & Rate'
+              }
               tinted
               rightSlot={
-                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
-                  Net Weight: {inNetPreview} kg {inEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${inAutoMtrPreview} m` : ''}
-                </span>
-              }
-            >
-              <div
-                className={`grid gap-2.5 items-start ${
-                  inShowMtrModeToggle
-                    ? user.effectiveCanViewRates
-                      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
-                      : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-                    : inSupportsMtr
-                      ? user.effectiveCanViewRates
-                        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-                        : 'grid-cols-2 sm:grid-cols-4'
-                      : user.effectiveCanViewRates
-                        ? 'grid-cols-2 sm:grid-cols-4'
-                        : 'grid-cols-1 sm:grid-cols-3'
-                }`}
-              >
-                <ErpField label="Gross Weight" required>
-                  <ErpInput type="number" step="0.001" required placeholder="0.00" unit="Kg" value={inGross} onChange={(e) => setInGross(e.target.value)} className="!h-9 !text-xs" />
-                </ErpField>
-                <ErpField label="Core / Tare">
-                  <ErpInput type="number" step="0.001" placeholder="0.00" unit="Kg" value={inCore} onChange={(e) => setInCore(e.target.value)} className="!h-9 !text-xs" />
-                </ErpField>
-
-                {inShowMtrModeToggle && (
-                  <ErpField
-                    label="Mtr Mode"
-                    hint={
-                      inCanAutoMtr
-                        ? `${selectedInGmsPerMtr} g/m`
-                        : selectedInItem
-                          ? 'No Gms/Mtr'
-                          : 'Pick Film'
-                    }
-                  >
-                    <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
+                isFilmInward ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                      Mtr Mode{inCanAutoMtr ? ` (${selectedInGmsPerMtr} g/m)` : ''}:
+                    </span>
+                    <div className="grid grid-cols-2 gap-0.5 bg-slate-200/80 p-0.5 rounded-lg h-7 w-36">
                       {(['AUTO', 'MANUAL'] as const).map((m) => {
                         const isAutoDisabled = m === 'AUTO' && !inCanAutoMtr;
                         const active = inEffectiveMtrMode === m;
@@ -1260,17 +2080,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                             key={m}
                             type="button"
                             disabled={isAutoDisabled}
-                            onClick={() => setInMtrMode(m)}
-                            title={
-                              isAutoDisabled
-                                ? selectedInItem
-                                  ? 'Auto requires Gms / Mtr on this item in Master Products'
-                                  : 'Select a Film item with Gms / Mtr first'
-                                : m === 'AUTO'
-                                  ? `Auto-calculate meters from Net Kg (${selectedInGmsPerMtr} g/m)`
-                                  : 'Enter roll meters manually from supplier sticker/challan'
-                            }
-                            className={`rounded-md text-xs font-semibold transition-colors ${
+                            onClick={() => handleInMtrModeChange(m)}
+                            className={`rounded-md text-[11px] font-semibold transition-colors ${
                               active
                                 ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
                                 : isAutoDisabled
@@ -1283,59 +2094,146 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         );
                       })}
                     </div>
+                  </div>
+                ) : (
+                  <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
+                    Net Weight: {inNetPreview} kg {inEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${inAutoMtrPreview} m` : ''}
+                  </span>
+                )
+              }
+            >
+              {isFilmInward ? (
+                <div className="space-y-2">
+                  <PlasticFilmRollsEditor
+                    rolls={inFilmRolls}
+                    onChange={setInFilmRolls}
+                    minRolls={1}
+                    gmsPerMtr={selectedInGmsPerMtr}
+                    autoCalcMtr={inEffectiveMtrMode === 'AUTO'}
+                    lockMtr={inEffectiveMtrMode === 'AUTO'}
+                    rollNoPrefix="RL"
+                  />
+                </div>
+              ) : (
+                <div
+                  className={`grid gap-2.5 items-start ${
+                    inShowMtrModeToggle
+                      ? user.effectiveCanViewRates
+                        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
+                        : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                      : inSupportsMtr
+                        ? user.effectiveCanViewRates
+                          ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                          : 'grid-cols-2 sm:grid-cols-4'
+                        : user.effectiveCanViewRates
+                          ? 'grid-cols-2 sm:grid-cols-4'
+                          : 'grid-cols-1 sm:grid-cols-3'
+                  }`}
+                >
+                  <ErpField label="Gross Weight" required>
+                    <ErpInput type="number" step="0.001" required placeholder="0.00" unit="Kg" value={inGross} onChange={(e) => setInGross(e.target.value)} className="!h-9 !text-xs" />
                   </ErpField>
-                )}
+                  <ErpField label="Core / Tare">
+                    <ErpInput type="number" step="0.001" placeholder="0.00" unit="Kg" value={inCore} onChange={(e) => setInCore(e.target.value)} className="!h-9 !text-xs" />
+                  </ErpField>
 
-                {inSupportsMtr && (
+                  {inShowMtrModeToggle && (
+                    <ErpField
+                      label="Mtr Mode"
+                      hint={
+                        inCanAutoMtr
+                          ? `${selectedInGmsPerMtr} g/m`
+                          : selectedInItem
+                            ? 'No Gms/Mtr'
+                            : 'Pick Film'
+                      }
+                    >
+                      <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
+                        {(['AUTO', 'MANUAL'] as const).map((m) => {
+                          const isAutoDisabled = m === 'AUTO' && !inCanAutoMtr;
+                          const active = inEffectiveMtrMode === m;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              disabled={isAutoDisabled}
+                              onClick={() => handleInMtrModeChange(m)}
+                              title={
+                                isAutoDisabled
+                                  ? selectedInItem
+                                    ? 'Auto requires Gms / Mtr on this item in Master Products'
+                                    : 'Select a Film item with Gms / Mtr first'
+                                  : m === 'AUTO'
+                                    ? `Auto-calculate meters from Net Kg (${selectedInGmsPerMtr} g/m)`
+                                    : 'Enter roll meters manually from supplier sticker/challan'
+                              }
+                              className={`rounded-md text-xs font-semibold transition-colors ${
+                                active
+                                  ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
+                                  : isAutoDisabled
+                                    ? 'text-slate-400 cursor-not-allowed'
+                                    : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </ErpField>
+                  )}
+
+                  {inSupportsMtr && (
+                    <ErpField
+                      label="Roll Length"
+                      hint={inEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
+                    >
+                      <ErpInput
+                        type="number"
+                        step="0.01"
+                        unit="Mtr"
+                        disabled={inEffectiveMtrMode === 'AUTO'}
+                        placeholder="0"
+                        value={inEffectiveMtrMode === 'AUTO' ? String(inAutoMtrPreview) : inMtr}
+                        onChange={(e) => setInMtr(e.target.value)}
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
+                  )}
+
                   <ErpField
-                    label="Roll Length"
-                    hint={inEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
+                    label={inCountMeta.label}
+                    hint={
+                      inCatCode === 'INK' && Number(selectedInItem?.attributes?.drumWtKg) > 0
+                        ? `Pack: ${selectedInItem?.attributes?.drumWtKg} kg/drum`
+                        : inCatCode === 'PLASTIC_GRANULES' && Number(selectedInItem?.attributes?.bagWtKg) > 0
+                          ? `Pack: ${selectedInItem?.attributes?.bagWtKg} kg/bag`
+                          : undefined
+                    }
                   >
                     <ErpInput
                       type="number"
-                      step="0.01"
-                      unit="Mtr"
-                      disabled={inEffectiveMtrMode === 'AUTO'}
-                      placeholder="0"
-                      value={inEffectiveMtrMode === 'AUTO' ? String(inAutoMtrPreview) : inMtr}
-                      onChange={(e) => setInMtr(e.target.value)}
+                      unit={inCountMeta.unit}
+                      value={inNos}
                       className="!h-9 !text-xs"
+                      onChange={(e) => {
+                        const nextNos = e.target.value;
+                        setInNos(nextNos);
+                        const drumWt = Number(selectedInItem?.attributes?.drumWtKg || 0);
+                        if (inCatCode === 'INK' && drumWt > 0 && Number(nextNos) > 0) {
+                          setInGross(String(Number((drumWt * Number(nextNos)).toFixed(3))));
+                        }
+                      }}
                     />
                   </ErpField>
-                )}
 
-                <ErpField
-                  label={inCountMeta.label}
-                  hint={
-                    inCatCode === 'INK' && Number(selectedInItem?.attributes?.drumWtKg) > 0
-                      ? `Pack: ${selectedInItem?.attributes?.drumWtKg} kg/drum`
-                      : inCatCode === 'PLASTIC_GRANULES' && Number(selectedInItem?.attributes?.bagWtKg) > 0
-                        ? `Pack: ${selectedInItem?.attributes?.bagWtKg} kg/bag`
-                        : undefined
-                  }
-                >
-                  <ErpInput
-                    type="number"
-                    unit={inCountMeta.unit}
-                    value={inNos}
-                    className="!h-9 !text-xs"
-                    onChange={(e) => {
-                      const nextNos = e.target.value;
-                      setInNos(nextNos);
-                      const drumWt = Number(selectedInItem?.attributes?.drumWtKg || 0);
-                      if (inCatCode === 'INK' && drumWt > 0 && Number(nextNos) > 0) {
-                        setInGross(String(Number((drumWt * Number(nextNos)).toFixed(3))));
-                      }
-                    }}
-                  />
-                </ErpField>
-
-                {user.effectiveCanViewRates && (
-                  <ErpField label="Purchase Rate">
-                    <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
-                  </ErpField>
-                )}
-              </div>
+                  {user.effectiveCanViewRates && (
+                    <ErpField label="Purchase Rate">
+                      <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
+                    </ErpField>
+                  )}
+                </div>
+              )}
 
               <div className="pt-0.5">
                 <ErpInput
@@ -1365,142 +2263,317 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
         ) : (
           <ErpFormShell
             title="Material Outward Issue (Dept / Job)"
-            subtitle="Issues stock atomically with PostgreSQL FOR UPDATE row locking"
-            badge="Same as Inward"
+            subtitle="Pick Material to see all available rolls, select how many rolls to issue, and allocate atomically"
+            badge="Multi-Roll Issue"
             compact
             onSubmit={submitOutward}
           >
             <ErpFormSection
               step={1}
               compact
-              title="Select Active Roll / Lot"
+              title="Material & Available Rolls"
               rightSlot={
-                selectedOutUnit && (
-                  <span className="px-3 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-bold">
-                    Available: {outAvailKg} kg {outAvailMtr > 0 ? `• ${outAvailMtr} m` : ''}
+                outItemId && (
+                  <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-bold">
+                    Available: {outTotalAvailKg} kg{outTotalAvailMtr > 0 ? ` • ${outTotalAvailMtr} m` : ''} ({outItemUnits.length} roll{outItemUnits.length === 1 ? '' : 's'})
                   </span>
                 )
               }
             >
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <ErpField label="Active Roll / Lot" required className="md:col-span-2">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Material Category" className="md:col-span-3">
+                  <ErpSelect
+                    value={outCatCode}
+                    onChange={(e) => {
+                      setOutCatCode(e.target.value);
+                      setOutSubType('ALL');
+                      setOutItemId('');
+                      setOutRollSelections({});
+                    }}
+                    className="!h-9 !text-xs"
+                  >
+                    <option value="ALL">All Categories ({activeOutwardUnits.length})</option>
+                    <optgroup label="Raw Materials (KEY 1–8)">
+                      {outCategoryTabs
+                        .filter((c) => c.group === 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name} ({outCatCounts[c.code] || 0})
+                          </option>
+                        ))}
+                    </optgroup>
+                    <optgroup label="WIP, Fabrics &amp; Finished">
+                      {outCategoryTabs
+                        .filter((c) => c.group !== 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name} ({outCatCounts[c.code] || 0})
+                          </option>
+                        ))}
+                    </optgroup>
+                  </ErpSelect>
+                </ErpField>
+
+                {outSubTypeConfig && (
+                  <ErpField label={outSubTypeConfig.label} className="md:col-span-2">
+                    <ErpSelect
+                      value={outSubType}
+                      onChange={(e) => {
+                        setOutSubType(e.target.value);
+                        setOutItemId('');
+                        setOutRollSelections({});
+                      }}
+                      className="!h-9 !text-xs"
+                    >
+                      <option value="ALL">All ({outUnitsByCat.length})</option>
+                      {outSubTypeConfig.options.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt} ({outSubTypeCounts[opt] ?? 0})
+                        </option>
+                      ))}
+                    </ErpSelect>
+                  </ErpField>
+                )}
+
+                <ErpField
+                  label="Material / Specification"
+                  required
+                  className={outSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
+                >
                   <ErpSearchSelect
                     required
-                    options={rollOptions}
-                    value={outUnitId}
-                    placeholder={`Search ${units.length} active rolls...`}
+                    options={outItemOptions}
+                    value={outItemId}
+                    className="!h-9 !text-xs"
+                    placeholder={
+                      outItemOptions.length > 0
+                        ? `Search ${outItemOptions.length} item(s) with available stock...`
+                        : 'No items with available stock in this filter'
+                    }
                     onChange={(val) => {
-                      setOutUnitId(val);
-                      setOutIssueKg('');
-                      setOutIssueMtr('');
+                      setOutItemId(val);
+                      const matching = activeOutwardUnits.filter((u) => u.item.id === val);
+                      if (matching.length === 1) {
+                        setOutRollSelections({ [matching[0].id]: makeFullRollPick(matching[0]) });
+                      } else {
+                        setOutRollSelections({});
+                      }
                     }}
                   />
                 </ErpField>
-                <ErpField label="Issue Date" required>
-                  <ErpInput type="date" required value={outDate} onChange={(e) => setOutDate(e.target.value)} />
+
+                <ErpField label="Issue Date" required className="md:col-span-2">
+                  <ErpInput type="date" required value={outDate} onChange={(e) => setOutDate(e.target.value)} className="!h-9 !text-xs" />
                 </ErpField>
               </div>
+
+              {/* Available Rolls Checklist for Selected Material */}
+              {outItemId && (
+                <div className="mt-1 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        Available Rolls ({outItemUnits.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-500">Issue Rolls:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={outItemUnits.length}
+                          value={outSelectedLines.length}
+                          onChange={(e) => selectOutwardRollCount(e.target.value)}
+                          title="Enter how many rolls to auto-select from top (FIFO)"
+                          className="w-16 h-7 px-2 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800 text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => selectOutwardRollCount(String(outItemUnits.length))}
+                          className="h-7 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Select All ({outItemUnits.length})
+                        </button>
+                        {outSelectedLines.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setOutRollSelections({})}
+                            className="h-7 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-semibold">
+                        {outSelectedLines.length} / {outItemUnits.length} Selected
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-bold">
+                        Issuing: {outTotalIssueKg} kg{outTotalIssueMtr > 0 ? ` • ${outTotalIssueMtr} m` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  {outItemUnits.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-3 text-center">No active rolls available for this item.</div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-500">
+                          <tr>
+                            <th className="py-1.5 px-2.5 w-8">Pick</th>
+                            <th className="py-1.5 px-2.5">Roll / Lot No</th>
+                            <th className="py-1.5 px-2.5 text-right">Available</th>
+                            <th className="py-1.5 px-2.5">Issue Weight (Kg)</th>
+                            {outSupportsMtr && <th className="py-1.5 px-2.5">Issue Length (Mtr)</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {outItemUnits.map((u) => {
+                            const pick = outRollSelections[u.id];
+                            const checked = Boolean(pick?.selected);
+                            const availKg = Number(u.remainingNetKg) || 0;
+                            const availMtr = Number(u.remainingMtr) || 0;
+
+                            return (
+                              <tr
+                                key={u.id}
+                                className={checked ? 'bg-amber-50/55' : 'hover:bg-slate-50/80'}
+                              >
+                                <td className="py-1.5 px-2.5 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => toggleOutwardRoll(u, e.target.checked)}
+                                    className="w-4 h-4 accent-amber-600 cursor-pointer"
+                                  />
+                                </td>
+                                <td
+                                  onClick={() => toggleOutwardRoll(u)}
+                                  className="py-1.5 px-2.5 cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono font-bold text-indigo-700">{u.rollNo}</span>
+                                    <span
+                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${
+                                        u.status === 'IN_STOCK'
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : 'bg-amber-50 text-amber-700'
+                                      }`}
+                                    >
+                                      {u.status}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-400 truncate max-w-[180px]">
+                                    {u.vendor?.name || u.companyName || 'Store Stock'}
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right font-mono whitespace-nowrap">
+                                  <div className="font-bold text-slate-800">{availKg.toLocaleString()} kg</div>
+                                  {availMtr > 0 && (
+                                    <div className="text-[10.5px] text-indigo-600">{availMtr.toLocaleString()} m</div>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2.5">
+                                  {checked ? (
+                                    outSupportsMtr ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100/80 border border-amber-300/80 text-amber-950 font-mono font-bold text-xs whitespace-nowrap">
+                                        {availKg.toLocaleString()} kg
+                                      </span>
+                                    ) : (
+                                      <ErpInput
+                                        type="number"
+                                        step="0.001"
+                                        min="0.001"
+                                        max={availKg}
+                                        unit="Kg"
+                                        value={pick.issueKg}
+                                        onChange={(e) => updateOutwardRollWeight(u, e.target.value)}
+                                        className="!h-8 !text-xs font-mono"
+                                      />
+                                    )
+                                  ) : (
+                                    <span
+                                      onClick={() => toggleOutwardRoll(u, true)}
+                                      className="text-[11px] text-slate-400 italic cursor-pointer"
+                                    >
+                                      Click to select
+                                    </span>
+                                  )}
+                                </td>
+                                {outSupportsMtr && (
+                                  <td className="py-1.5 px-2.5">
+                                    {checked ? (
+                                      <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-800 font-mono font-semibold text-xs whitespace-nowrap">
+                                        {availMtr > 0 ? `${availMtr.toLocaleString()} m` : '—'}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] text-slate-400">—</span>
+                                    )}
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
             </ErpFormSection>
 
             <ErpFormSection
               step={2}
               compact
-              title="Issue Quantity & Department Allocation"
+              title="Department & Job Allocation"
               tinted
               rightSlot={
-                selectedOutUnit && (
-                  <span className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-mono font-bold">
+                outSelectedItemSummary && (
+                  <span className="px-2.5 py-0.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-mono font-bold">
                     Closing After Issue: {outClosingKg} kg
                   </span>
                 )
               }
             >
-              <div className={`grid grid-cols-1 sm:grid-cols-2 ${outSupportsMtr ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
-                <ErpField label="Issue Weight" required>
-                  <ErpInput
-                    type="number"
-                    step="0.001"
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Issue To Department" required className="lg:col-span-3">
+                  <ErpSelect
                     required
-                    unit="Kg"
-                    max={outAvailKg || undefined}
-                    placeholder="0.00"
-                    value={outIssueKg}
-                    onChange={(e) => setOutIssueKg(e.target.value)}
-                  />
-                </ErpField>
-                {outSupportsMtr && (
-                  <ErpField label="Issue Length">
-                    <ErpInput type="number" step="0.01" unit="Mtr" placeholder="0" value={outIssueMtr} onChange={(e) => setOutIssueMtr(e.target.value)} />
-                  </ErpField>
-                )}
-                <ErpField label="Job Name" required>
-                  <ErpInput type="text" required placeholder="e.g. ADANI / FILM KAKU JI" value={outJobName} onChange={(e) => setOutJobName(e.target.value)} />
-                </ErpField>
-                <ErpField label="Used In">
-                  <ErpInput type="text" placeholder="e.g. Film Lam Fabric" value={outUsedIn} onChange={(e) => setOutUsedIn(e.target.value)} />
-                </ErpField>
-              </div>
-
-              <ErpField label="Issue To Department" required>
-                <div className="flex flex-wrap gap-1.5">
-                  {(Object.entries(DEPARTMENT_LABELS) as Array<[DepartmentCode, string]>).map(([code, label]) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setOutDept(code)}
-                      className={`h-9 px-3 rounded-lg text-xs font-semibold border transition-all ${
-                        outDept === code
-                          ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </ErpField>
-
-              <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                  <span>{outSupportsMtr ? 'Balance Roll Left?' : 'Partial Stock Left?'}</span>
-                  <button
-                    type="button"
-                    onClick={() => setOutBalanceRoll(true)}
-                    className={`h-8 px-3 rounded-lg border text-xs font-semibold ${
-                      outBalanceRoll ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600'
-                    }`}
+                    value={outDept}
+                    onChange={(e) => setOutDept(e.target.value as DepartmentCode)}
+                    className="!h-9 !text-xs"
                   >
-                    YES (Partial)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOutBalanceRoll(false);
-                      if (selectedOutUnit) {
-                        setOutIssueKg(String(outAvailKg));
-                        if (outAvailMtr > 0) setOutIssueMtr(String(outAvailMtr));
-                      }
-                    }}
-                    className={`h-8 px-3 rounded-lg border text-xs font-semibold ${
-                      !outBalanceRoll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600'
-                    }`}
-                  >
-                    NO (Full Finish)
-                  </button>
-                </div>
-                <div className="flex-1 min-w-[200px]">
+                    {(Object.entries(DEPARTMENT_LABELS) as Array<[DepartmentCode, string]>).map(([code, label]) => (
+                      <option key={code} value={code}>{label}</option>
+                    ))}
+                  </ErpSelect>
+                </ErpField>
+                <ErpField label="Job Name" required className="lg:col-span-3">
+                  <ErpInput type="text" required placeholder="e.g. ADANI / FILM KAKU JI" value={outJobName} onChange={(e) => setOutJobName(e.target.value)} className="!h-9 !text-xs" />
+                </ErpField>
+                <ErpField label="Used In" className="lg:col-span-3">
+                  <ErpInput type="text" placeholder="e.g. Film Lam Fabric" value={outUsedIn} onChange={(e) => setOutUsedIn(e.target.value)} className="!h-9 !text-xs" />
+                </ErpField>
+                <ErpField label="Remarks" className="lg:col-span-3">
                   <ErpInput
                     type="text"
                     value={outRemarks}
                     onChange={(e) => setOutRemarks(e.target.value)}
                     placeholder="Issue remarks (optional)"
+                    className="!h-9 !text-xs"
                   />
-                </div>
+                </ErpField>
               </div>
             </ErpFormSection>
 
             <ErpFormFooter
-              submitLabel="Confirm Outward Issue"
+              submitLabel={
+                outSelectedLines.length > 1
+                  ? `Confirm Outward (${outSelectedLines.length} Rolls • ${outTotalIssueKg} kg)`
+                  : 'Confirm Outward Issue'
+              }
               submitColor="amber"
               compact
               submitting={submitting}
@@ -1523,14 +2596,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             <ErpFormSection
               step={1}
               compact
-              title="Return Source & Material / Roll"
+              title="Return Source & Material / Rolls"
               rightSlot={
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setRetMode('UNIT');
-                      setRetUnitId('');
+                      setRetRollSelections({});
                     }}
                     className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
                       retMode === 'UNIT'
@@ -1544,7 +2617,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     type="button"
                     onClick={() => {
                       setRetMode('ITEM');
-                      setRetUnitId('');
+                      setRetRollSelections({});
                       if (retCatCode === 'ALL') setRetCatCode('PLASTIC_FILM');
                     }}
                     className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
@@ -1558,227 +2631,445 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 </div>
               }
             >
-              {/* Category Pills (same quick-filter strip as Inward) */}
-              <div className="flex flex-wrap gap-1">
-                {retMode === 'UNIT' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRetCatCode('ALL');
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Material Category" required={retMode === 'ITEM'} className="md:col-span-3">
+                  <ErpSelect
+                    value={retEffectiveCatForItems}
+                    onChange={(e) => {
+                      const nextCode = e.target.value;
+                      setRetCatCode(nextCode);
                       setRetSubType('ALL');
                       setRetItemId('');
-                      setRetUnitId('');
+                      setRetRollSelections({});
+                      setRetFilmRolls([{ rollNo: '', netKg: '', mtr: '' }]);
+                      setRetMtr('');
+                      setRetMtrMode(nextCode === 'PLASTIC_FILM' ? 'AUTO' : 'MANUAL');
                     }}
-                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
-                      retCatCode === 'ALL'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
+                    className="!h-9 !text-xs"
                   >
-                    All ({returnableUnits.length})
-                  </button>
-                )}
-                {retCategoryTabs.map((c) => {
-                  const cnt = retUnitCatCounts[c.code] || 0;
-                  const active = retEffectiveCatForItems === c.code;
-                  return (
-                    <button
-                      key={c.code}
-                      type="button"
-                      title={c.name}
-                      onClick={() => {
-                        setRetCatCode(c.code);
-                        setRetSubType('ALL');
+                    {retMode === 'UNIT' && (
+                      <option value="ALL">All Categories ({returnableUnits.length})</option>
+                    )}
+                    <optgroup label="Raw Materials (KEY 1–8)">
+                      {retCategoryTabs
+                        .filter((c) => c.group === 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name}
+                            {retMode === 'UNIT' ? ` (${retUnitCatCounts[c.code] || 0})` : ''}
+                          </option>
+                        ))}
+                    </optgroup>
+                    <optgroup label="WIP, Fabrics &amp; Other">
+                      {retCategoryTabs
+                        .filter((c) => c.group !== 'RM')
+                        .map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name}
+                            {retMode === 'UNIT' ? ` (${retUnitCatCounts[c.code] || 0})` : ''}
+                          </option>
+                        ))}
+                    </optgroup>
+                  </ErpSelect>
+                </ErpField>
+
+                {retSubTypeConfig && (
+                  <ErpField label={retSubTypeConfig.label} className="md:col-span-2">
+                    <ErpSelect
+                      value={retSubType}
+                      onChange={(e) => {
+                        setRetSubType(e.target.value);
                         setRetItemId('');
-                        setRetUnitId('');
-                        setRetMtr('');
-                        setRetMtrMode('MANUAL');
+                        setRetRollSelections({});
                       }}
-                      className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
-                        active
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : retMode === 'UNIT' && cnt === 0
-                            ? 'bg-slate-50/70 text-slate-400 border-slate-200/70 hover:bg-slate-100 hover:text-slate-700'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      className="!h-9 !text-xs"
                     >
-                      {SHORT_INWARD_CAT_LABELS[c.code] || c.name}
-                      {retMode === 'UNIT' && cnt > 0 ? ` (${cnt})` : ''}
-                    </button>
-                  );
-                })}
+                      <option value="ALL">
+                        All ({retMode === 'UNIT' ? retUnitsByCategory.length : retCatItemsAll.length})
+                      </option>
+                      {retSubTypeConfig.options.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt} ({retSubTypeCounts[opt] ?? 0})
+                        </option>
+                      ))}
+                    </ErpSelect>
+                  </ErpField>
+                )}
+
+                {retMode === 'UNIT' ? (
+                  <>
+                    <ErpField
+                      label="Material / Specification Filter"
+                      hint={
+                        retItemId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRetItemId('');
+                              setRetRollSelections({});
+                            }}
+                            className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                          >
+                            Show All Items
+                          </button>
+                        ) : (
+                          'Optional filter'
+                        )
+                      }
+                      className={retSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
+                    >
+                      <ErpSearchSelect
+                        options={retFilterItemOptions}
+                        value={retItemId}
+                        className="!h-9 !text-xs"
+                        placeholder={
+                          retFilterItemOptions.length > 0
+                            ? `Filter across ${retFilterItemOptions.length} item(s)...`
+                            : 'No matching items'
+                        }
+                        onChange={(val) => {
+                          setRetItemId(val);
+                          const matchingForItem = retUnitsBySubType.filter((u) => u.item.id === val);
+                          if (matchingForItem.length === 1) {
+                            setRetRollSelections({ [matchingForItem[0].id]: makeEmptyReturnPick() });
+                            syncReturnMetaFromUnit(matchingForItem[0]);
+                          } else {
+                            setRetRollSelections({});
+                          }
+                        }}
+                      />
+                    </ErpField>
+                    <ErpField label="Return Date" required className="md:col-span-2">
+                      <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
+                    </ErpField>
+                  </>
+                ) : (
+                  <>
+                    <ErpField
+                      label="Material / Specification"
+                      required
+                      className={
+                        retIsFilmByItem
+                          ? retSubTypeConfig
+                            ? 'md:col-span-5'
+                            : 'md:col-span-7'
+                          : retSubTypeConfig
+                            ? 'md:col-span-3'
+                            : 'md:col-span-5'
+                      }
+                    >
+                      <ErpSearchSelect
+                        required
+                        options={retFilterItemOptions}
+                        value={retItemId}
+                        className="!h-9 !text-xs"
+                        placeholder={`Search ${retFilterItemOptions.length} items...`}
+                        onChange={(val) => {
+                          setRetItemId(val);
+                          const chosen = allItems.find((i) => i.id === val);
+                          const gms = Number(chosen?.attributes?.gmsPerMtr || 0);
+                          const nextMode =
+                            gms > 0 && categorySupportsMeters(retEffectiveCatForItems) ? 'AUTO' : 'MANUAL';
+                          setRetMtrMode(nextMode);
+                          if (nextMode === 'AUTO' && gms > 0 && retEffectiveCatForItems === 'PLASTIC_FILM') {
+                            setRetFilmRolls((prev) =>
+                              prev.map((r) => ({
+                                ...r,
+                                mtr: Number(r.netKg) > 0 ? calcFilmRollMtr(Number(r.netKg) || 0, gms) : '',
+                              }))
+                            );
+                          }
+                        }}
+                      />
+                    </ErpField>
+                    {!retIsFilmByItem && (
+                      <ErpField label="Return Roll No" hint="Auto if blank" className="md:col-span-2">
+                        <ErpInput
+                          type="text"
+                          value={retRollNo}
+                          onChange={(e) => setRetRollNo(e.target.value)}
+                          placeholder="RET-YYYYMMDD"
+                          className="uppercase font-mono !h-9 !text-xs"
+                        />
+                      </ErpField>
+                    )}
+                    <ErpField label="Return Date" required className="md:col-span-2">
+                      <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
+                    </ErpField>
+                  </>
+                )}
               </div>
 
-              {retSubTypeConfig && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mr-1">
-                    {retSubTypeConfig.label}:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRetSubType('ALL');
-                      setRetItemId('');
-                      setRetUnitId('');
-                    }}
-                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer ${
-                      retSubType === 'ALL'
-                        ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    All ({retMode === 'UNIT' ? retUnitsByCategory.length : retCatItemsAll.length})
-                  </button>
-                  {retSubTypeConfig.options.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => {
-                        setRetSubType(opt);
-                        setRetItemId('');
-                        setRetUnitId('');
-                      }}
-                      className={`h-6 px-2 rounded-md text-[10.5px] font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer ${
-                        retSubType === opt
-                          ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span>{opt}</span>
+              {retMode === 'UNIT' && (
+                <div className="rounded-xl border border-teal-200/80 bg-teal-50/35 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        Issued Rolls ({retFilteredUnits.length})
+                      </span>
+                      {retFilteredUnits.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500">Return Rolls:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={retFilteredUnits.length}
+                            value={retSelectedUnitEntries.length}
+                            onChange={(e) => selectReturnRollCount(e.target.value)}
+                            title="Enter how many issued rolls to select"
+                            className="w-16 h-7 px-2 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800 text-center"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => selectReturnRollCount(String(retFilteredUnits.length))}
+                            className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            Select All ({retFilteredUnits.length})
+                          </button>
+                          {retSelectedUnitEntries.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRetRollSelections({})}
+                              className="h-7 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                      {retUnitAnySupportsMtr && (
+                        <div className="flex items-center gap-1.5 font-sans">
+                          <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                            Mtr Mode:
+                          </span>
+                          <div className="grid grid-cols-2 gap-0.5 bg-slate-200/80 p-0.5 rounded-lg h-7 w-32">
+                            {(['AUTO', 'MANUAL'] as const).map((m) => {
+                              const isAutoDisabled = m === 'AUTO' && !retUnitAnyCanAutoMtr;
+                              const active = (retUnitAnyCanAutoMtr ? retMtrMode : 'MANUAL') === m;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  disabled={isAutoDisabled}
+                                  onClick={() => handleRetMtrModeChange(m)}
+                                  className={`rounded-md text-[10.5px] font-semibold transition-colors ${
+                                    active
+                                      ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
+                                      : isAutoDisabled
+                                        ? 'text-slate-400 cursor-not-allowed'
+                                        : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                                  }`}
+                                >
+                                  {m}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-semibold">
+                        {retSelectedUnitEntries.length} / {retFilteredUnits.length} Selected
+                      </span>
                       <span
-                        className={`text-[9.5px] font-mono ${
-                          retSubType === opt ? 'text-teal-100' : 'text-slate-400'
+                        className={`px-2.5 py-0.5 rounded-md border font-bold ${
+                          retUnitAnyExceeds
+                            ? 'bg-red-100 border-red-300 text-red-900'
+                            : 'bg-teal-100 border-teal-300 text-teal-900'
                         }`}
                       >
-                        {retSubTypeCounts[opt] ?? 0}
+                        Returning: {retUnitTotalNetKg} kg{retUnitTotalMtr > 0 ? ` • ${retUnitTotalMtr} m` : ''}
                       </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+                    </div>
+                  </div>
 
-              {retMode === 'UNIT' ? (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                  <ErpField
-                    label="Material / Specification"
-                    hint={
-                      retItemId ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRetItemId('');
-                            setRetUnitId('');
-                          }}
-                          className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
-                        >
-                          Show All Items
-                        </button>
-                      ) : (
-                        'Optional item filter'
-                      )
-                    }
-                    className="md:col-span-4"
-                  >
-                    <ErpSearchSelect
-                      options={retFilterItemOptions}
-                      value={retItemId}
-                      placeholder={
-                        retFilterItemOptions.length > 0
-                          ? `Filter ${retFilterItemOptions.length} item(s)...`
-                          : 'No matching items'
-                      }
-                      onChange={(val) => {
-                        setRetItemId(val);
-                        const matchingForItem = retUnitsBySubType.filter((u) => u.item.id === val);
-                        if (matchingForItem.length === 1) {
-                          selectReturnUnit(matchingForItem[0].id);
-                        } else {
-                          setRetUnitId('');
-                        }
-                      }}
-                    />
-                  </ErpField>
-                  <ErpField
-                    label="Original Issued / Consumed Roll"
-                    required
-                    hint={
-                      retMaxReturnableKg !== null
-                        ? `Max returnable: ${retMaxReturnableKg} kg`
-                        : `${returnUnitOptions.length} matching roll(s)`
-                    }
-                    className="md:col-span-6"
-                  >
-                    <ErpSearchSelect
-                      required
-                      options={returnUnitOptions}
-                      value={retUnitId}
-                      placeholder={
-                        returnUnitOptions.length > 0
-                          ? `Search ${returnUnitOptions.length} matching roll(s)...`
-                          : 'No matching issued rolls — try All or switch to By Item'
-                      }
-                      onChange={selectReturnUnit}
-                    />
-                  </ErpField>
-                  <ErpField label="Return Date" required className="md:col-span-2">
-                    <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
-                  </ErpField>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                  <ErpField label="Material / Specification" required className="md:col-span-6">
-                    <ErpSearchSelect
-                      required
-                      options={retFilterItemOptions}
-                      value={retItemId}
-                      placeholder={`Search ${retFilterItemOptions.length} items...`}
-                      onChange={(val) => {
-                        setRetItemId(val);
-                        const chosen = allItems.find((i) => i.id === val);
-                        const gms = Number(chosen?.attributes?.gmsPerMtr || 0);
-                        setRetMtrMode(
-                          gms > 0 && categorySupportsMeters(retEffectiveCatForItems) ? 'AUTO' : 'MANUAL'
-                        );
-                      }}
-                    />
-                  </ErpField>
-                  <ErpField label="Return Date" required className="md:col-span-3">
-                    <ErpInput type="date" required value={retDate} onChange={(e) => setRetDate(e.target.value)} className="!h-9 !text-xs" />
-                  </ErpField>
-                  <ErpField label="Return Roll No" hint="Auto if blank" className="md:col-span-3">
-                    <ErpInput
-                      type="text"
-                      value={retRollNo}
-                      onChange={(e) => setRetRollNo(e.target.value)}
-                      placeholder="RET-YYYYMMDD"
-                      className="uppercase font-mono !h-9 !text-xs"
-                    />
-                  </ErpField>
+                  {retFilteredUnits.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-3 text-center">
+                      No issued/partial rolls in this filter — try <span className="font-semibold text-slate-700">All Categories</span> or switch to{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRetMode('ITEM');
+                          setRetRollSelections({});
+                          if (retCatCode === 'ALL') setRetCatCode('PLASTIC_FILM');
+                        }}
+                        className="font-semibold text-teal-700 underline cursor-pointer"
+                      >
+                        By Item (New RET Roll)
+                      </button>
+                      .
+                    </div>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-500">
+                          <tr>
+                            <th className="py-1.5 px-2.5 w-8 text-center">Pick</th>
+                            <th className="py-1.5 px-2.5">Roll / Material</th>
+                            <th className="py-1.5 px-2.5 text-right">Issued Max</th>
+                            <th className="py-1.5 px-2.5">
+                              {retUnitShowNonFilmWt ? 'Return Weight (Kg)' : 'Net Weight (Kg)'}
+                            </th>
+                            {retUnitAnySupportsMtr && <th className="py-1.5 px-2.5">Return Length (Mtr)</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {retFilteredUnits.map((u) => {
+                            const pick = retRollSelections[u.id];
+                            const checked = Boolean(pick?.selected);
+                            const calc = getRetUnitRowCalc(u, pick);
+
+                            return (
+                              <tr
+                                key={u.id}
+                                className={checked ? 'bg-teal-50/55' : 'hover:bg-slate-50/80'}
+                              >
+                                <td className="py-1.5 px-2.5 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => toggleReturnRoll(u, e.target.checked)}
+                                    className="w-4 h-4 accent-teal-600 cursor-pointer"
+                                  />
+                                </td>
+                                <td
+                                  onClick={() => toggleReturnRoll(u)}
+                                  className="py-1.5 px-2.5 cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-mono font-bold text-indigo-700">{u.rollNo}</span>
+                                    <span
+                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${
+                                        u.status === 'CONSUMED'
+                                          ? 'bg-slate-100 text-slate-700'
+                                          : 'bg-amber-50 text-amber-700'
+                                      }`}
+                                    >
+                                      {u.status}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] font-medium text-slate-700 truncate max-w-[230px]">
+                                    {u.item.displayName}
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right font-mono whitespace-nowrap">
+                                  <div className="font-bold text-slate-800">{calc.issuedKg.toLocaleString()} kg</div>
+                                  <div className="text-[10px] text-slate-400">
+                                    Orig: {Number(u.initialNetKg)} kg • Rem: {Number(u.remainingNetKg)} kg
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-2.5">
+                                  {checked ? (
+                                    calc.isFilm ? (
+                                      <div className="space-y-0.5">
+                                        <ErpInput
+                                          type="number"
+                                          step="0.001"
+                                          min="0.001"
+                                          max={calc.issuedKg}
+                                          unit="Kg"
+                                          placeholder={`Max ${calc.issuedKg}`}
+                                          value={pick.netKg}
+                                          onChange={(e) => updateReturnRollField(u, { netKg: e.target.value })}
+                                          className={`!h-8 !text-xs font-mono ${calc.exceeds ? '!border-red-400 !bg-red-50/40' : ''}`}
+                                        />
+                                        {calc.exceeds && (
+                                          <div className="text-[10px] font-semibold text-red-600">
+                                            Exceeds {calc.issuedKg} kg max
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-1">
+                                        <div className="grid grid-cols-2 gap-1.5 min-w-[190px]">
+                                          <ErpInput
+                                            type="number"
+                                            step="0.001"
+                                            placeholder="Gross"
+                                            unit="Kg"
+                                            value={pick.grossKg}
+                                            onChange={(e) => updateReturnRollField(u, { grossKg: e.target.value })}
+                                            className="!h-8 !text-xs font-mono"
+                                          />
+                                          <ErpInput
+                                            type="number"
+                                            step="0.001"
+                                            placeholder="Core"
+                                            unit="Kg"
+                                            value={pick.coreKg}
+                                            onChange={(e) => updateReturnRollField(u, { coreKg: e.target.value })}
+                                            className="!h-8 !text-xs font-mono"
+                                          />
+                                        </div>
+                                        <div className="flex items-center justify-between text-[10px] font-mono">
+                                          <span className={calc.exceeds ? 'text-red-600 font-bold' : 'text-teal-700 font-semibold'}>
+                                            Net: {calc.netKg} kg{calc.exceeds ? ` (> ${calc.issuedKg} kg!)` : ''}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    )
+                                  ) : (
+                                    <span
+                                      onClick={() => toggleReturnRoll(u, true)}
+                                      className="text-[11px] text-slate-400 cursor-pointer hover:text-teal-700"
+                                    >
+                                      Click to enter return weight
+                                    </span>
+                                  )}
+                                </td>
+                                {retUnitAnySupportsMtr && (
+                                  <td className="py-1.5 px-2.5">
+                                    {!calc.supportsMtr ? (
+                                      <span className="text-[11px] text-slate-300">—</span>
+                                    ) : checked ? (
+                                      retMtrMode === 'AUTO' && calc.gms > 0 ? (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono font-bold text-xs whitespace-nowrap">
+                                          {calc.mtr.toLocaleString()} m
+                                        </span>
+                                      ) : (
+                                        <ErpInput
+                                          type="number"
+                                          step="0.01"
+                                          unit="Mtr"
+                                          placeholder="0"
+                                          value={pick.mtr}
+                                          onChange={(e) => updateReturnRollField(u, { mtr: e.target.value })}
+                                          className="!h-8 !text-xs font-mono"
+                                        />
+                                      )
+                                    ) : (
+                                      <span className="text-[11px] text-slate-300">—</span>
+                                    )}
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </ErpFormSection>
 
-            <ErpFormSection step={2} compact title="Returned From Department & Job Reference">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                <ErpField label="Return From Department" required className="md:col-span-8">
-                  <div className="flex flex-wrap gap-1.5">
+            <ErpFormSection step={2} compact title="Department, Job Reference & Remarks" tinted={retMode === 'UNIT'}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                <ErpField label="Return From Department" required className="lg:col-span-4">
+                  <ErpSelect
+                    required
+                    value={retDept}
+                    onChange={(e) => setRetDept(e.target.value as DepartmentCode)}
+                    className="!h-9 !text-xs"
+                  >
                     {(Object.entries(DEPARTMENT_LABELS) as Array<[DepartmentCode, string]>).map(([code, label]) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => setRetDept(code)}
-                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                          retDept === code
-                            ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {label}
-                      </button>
+                      <option key={code} value={code}>{label}</option>
                     ))}
-                  </div>
+                  </ErpSelect>
                 </ErpField>
-                <ErpField label="Job Name / Return Ref" required className="md:col-span-4">
+                <ErpField label="Job Name / Return Ref" required className="lg:col-span-4">
                   <ErpInput
                     type="text"
                     required
@@ -1788,132 +3079,182 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     className="!h-9 !text-xs"
                   />
                 </ErpField>
+                <ErpField label="Remarks" className="lg:col-span-4">
+                  <ErpInput
+                    type="text"
+                    value={retRemarks}
+                    onChange={(e) => setRetRemarks(e.target.value)}
+                    placeholder="Balance return remarks (e.g. Shift B leftover)"
+                    className="!h-9 !text-xs"
+                  />
+                </ErpField>
               </div>
             </ErpFormSection>
 
-            <ErpFormSection
-              step={3}
-              compact
-              title="Returned Weight, Roll Length & Remarks"
-              tinted
-              rightSlot={
-                <span
-                  className={`px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold ${
-                    retExceedsIssued ? 'bg-red-100 text-red-800' : 'bg-teal-100 text-teal-900'
-                  }`}
-                >
-                  Net Return: {retNetPreview} kg {retEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${retAutoMtrPreview} m` : ''}
-                  {retExceedsIssued ? ` (Exceeds issued ${retMaxReturnableKg} kg!)` : ''}
-                </span>
-              }
-            >
-              <div
-                className={`grid gap-2.5 items-start ${
-                  retShowMtrModeToggle
-                    ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-                    : retSupportsMtr
-                      ? 'grid-cols-2 sm:grid-cols-4'
-                      : 'grid-cols-1 sm:grid-cols-3'
-                }`}
-              >
-                <ErpField label="Gross Weight" required>
-                  <ErpInput
-                    type="number"
-                    step="0.001"
-                    required
-                    placeholder="0.00"
-                    unit="Kg"
-                    value={retGross}
-                    onChange={(e) => setRetGross(e.target.value)}
-                    className="!h-9 !text-xs"
-                  />
-                </ErpField>
-                <ErpField label="Core / Tare">
-                  <ErpInput
-                    type="number"
-                    step="0.001"
-                    placeholder="0.00"
-                    unit="Kg"
-                    value={retCore}
-                    onChange={(e) => setRetCore(e.target.value)}
-                    className="!h-9 !text-xs"
-                  />
-                </ErpField>
-
-                {retShowMtrModeToggle && (
-                  <ErpField
-                    label="Mtr Mode"
-                    hint={retCanAutoMtr ? `${retActiveGmsPerMtr} g/m` : 'No Gms/Mtr'}
-                  >
-                    <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
-                      {(['AUTO', 'MANUAL'] as const).map((m) => {
-                        const isAutoDisabled = m === 'AUTO' && !retCanAutoMtr;
-                        const active = retEffectiveMtrMode === m;
-                        return (
-                          <button
-                            key={m}
-                            type="button"
-                            disabled={isAutoDisabled}
-                            onClick={() => setRetMtrMode(m)}
-                            className={`rounded-md text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
-                                : isAutoDisabled
-                                  ? 'text-slate-400 cursor-not-allowed'
-                                  : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                            }`}
-                          >
-                            {m}
-                          </button>
-                        );
-                      })}
+            {retMode === 'ITEM' && (
+              <ErpFormSection
+                step={3}
+                compact
+                title={
+                  retIsFilmByItem
+                    ? 'Plastic Film Return Rolls (Net Weight & Length)'
+                    : 'Returned Weight & Roll Length'
+                }
+                tinted
+                rightSlot={
+                  retIsFilmByItem ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                        Mtr Mode{retCanAutoMtr ? ` (${retActiveGmsPerMtr} g/m)` : ''}:
+                      </span>
+                      <div className="grid grid-cols-2 gap-0.5 bg-slate-200/80 p-0.5 rounded-lg h-7 w-36">
+                        {(['AUTO', 'MANUAL'] as const).map((m) => {
+                          const isAutoDisabled = m === 'AUTO' && !retCanAutoMtr;
+                          const active = retEffectiveMtrMode === m;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              disabled={isAutoDisabled}
+                              onClick={() => handleRetMtrModeChange(m)}
+                              className={`rounded-md text-[11px] font-semibold transition-colors ${
+                                active
+                                  ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
+                                  : isAutoDisabled
+                                    ? 'text-slate-400 cursor-not-allowed'
+                                    : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </ErpField>
-                )}
-
-                {retSupportsMtr && (
-                  <ErpField
-                    label="Return Length"
-                    hint={retEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
-                  >
-                    <ErpInput
-                      type="number"
-                      step="0.01"
-                      unit="Mtr"
-                      disabled={retEffectiveMtrMode === 'AUTO'}
-                      placeholder="0"
-                      value={retEffectiveMtrMode === 'AUTO' ? String(retAutoMtrPreview) : retMtr}
-                      onChange={(e) => setRetMtr(e.target.value)}
-                      className="!h-9 !text-xs"
-                    />
-                  </ErpField>
-                )}
-
-                <ErpField label={retCountMeta.label}>
-                  <ErpInput
-                    type="number"
-                    unit={retCountMeta.unit}
-                    value={retNos}
-                    onChange={(e) => setRetNos(e.target.value)}
-                    className="!h-9 !text-xs"
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-lg bg-teal-100 text-teal-900 text-xs font-mono font-bold">
+                      Net Return: {retNetPreview} kg{' '}
+                      {retEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${retAutoMtrPreview} m` : ''}
+                    </span>
+                  )
+                }
+              >
+                {retIsFilmByItem ? (
+                  <PlasticFilmRollsEditor
+                    rolls={retFilmRolls}
+                    onChange={setRetFilmRolls}
+                    minRolls={1}
+                    gmsPerMtr={retActiveGmsPerMtr}
+                    autoCalcMtr={retEffectiveMtrMode === 'AUTO'}
+                    lockMtr={retEffectiveMtrMode === 'AUTO'}
+                    rollNoPrefix="RET"
                   />
-                </ErpField>
-              </div>
+                ) : (
+                  <div
+                    className={`grid gap-2.5 items-start ${
+                      retShowMtrModeToggle
+                        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                        : retSupportsMtr
+                          ? 'grid-cols-2 sm:grid-cols-4'
+                          : 'grid-cols-1 sm:grid-cols-3'
+                    }`}
+                  >
+                    <ErpField label="Gross Weight" required>
+                      <ErpInput
+                        type="number"
+                        step="0.001"
+                        required
+                        placeholder="0.00"
+                        unit="Kg"
+                        value={retGross}
+                        onChange={(e) => setRetGross(e.target.value)}
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
+                    <ErpField label="Core / Tare">
+                      <ErpInput
+                        type="number"
+                        step="0.001"
+                        placeholder="0.00"
+                        unit="Kg"
+                        value={retCore}
+                        onChange={(e) => setRetCore(e.target.value)}
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
 
-              <div className="pt-0.5">
-                <ErpInput
-                  type="text"
-                  value={retRemarks}
-                  onChange={(e) => setRetRemarks(e.target.value)}
-                  placeholder="Balance return remarks (e.g. Shift B leftover from Lamination M/C 2)"
-                  className="!h-8 !text-xs"
-                />
-              </div>
-            </ErpFormSection>
+                    {retShowMtrModeToggle && (
+                      <ErpField
+                        label="Mtr Mode"
+                        hint={retCanAutoMtr ? `${retActiveGmsPerMtr} g/m` : 'No Gms/Mtr'}
+                      >
+                        <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
+                          {(['AUTO', 'MANUAL'] as const).map((m) => {
+                            const isAutoDisabled = m === 'AUTO' && !retCanAutoMtr;
+                            const active = retEffectiveMtrMode === m;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                disabled={isAutoDisabled}
+                                onClick={() => setRetMtrMode(m)}
+                                className={`rounded-md text-xs font-semibold transition-colors ${
+                                  active
+                                    ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
+                                    : isAutoDisabled
+                                      ? 'text-slate-400 cursor-not-allowed'
+                                      : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                                }`}
+                              >
+                                {m}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </ErpField>
+                    )}
+
+                    {retSupportsMtr && (
+                      <ErpField
+                        label="Return Length"
+                        hint={retEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
+                      >
+                        <ErpInput
+                          type="number"
+                          step="0.01"
+                          unit="Mtr"
+                          disabled={retEffectiveMtrMode === 'AUTO'}
+                          placeholder="0"
+                          value={retEffectiveMtrMode === 'AUTO' ? String(retAutoMtrPreview) : retMtr}
+                          onChange={(e) => setRetMtr(e.target.value)}
+                          className="!h-9 !text-xs"
+                        />
+                      </ErpField>
+                    )}
+
+                    <ErpField label={retCountMeta.label}>
+                      <ErpInput
+                        type="number"
+                        unit={retCountMeta.unit}
+                        value={retNos}
+                        onChange={(e) => setRetNos(e.target.value)}
+                        className="!h-9 !text-xs"
+                      />
+                    </ErpField>
+                  </div>
+                )}
+              </ErpFormSection>
+            )}
 
             <ErpFormFooter
               onReset={resetReturnForm}
-              submitLabel="Save Balance Roll Return"
+              submitLabel={
+                retMode === 'UNIT' && retSelectedUnitEntries.length > 1
+                  ? `Save Balance Return (${retSelectedUnitEntries.length} Rolls • ${retUnitTotalNetKg} kg)`
+                  : retIsFilmByItem && retFilmRolls.length > 1
+                    ? `Save Balance Return (${retFilmRolls.length} Rolls • ${filmRetTotalNet} kg)`
+                    : 'Save Balance Roll Return'
+              }
               submitColor="emerald"
               compact
               submitting={submitting}

@@ -111,6 +111,21 @@ export async function masterRoutes(app: FastifyInstance) {
         include: {
           category: { select: { code: true, name: true, group: true, keyNumber: true } },
           openingStock: true,
+          stockUnits: {
+            where: { status: { in: ['IN_STOCK', 'PARTIAL'] } },
+            orderBy: [{ createdAt: 'asc' }, { rollNo: 'asc' }],
+            select: {
+              id: true,
+              rollNo: true,
+              initialNetKg: true,
+              remainingNetKg: true,
+              initialMtr: true,
+              remainingMtr: true,
+              initialNos: true,
+              remainingNos: true,
+              status: true,
+            },
+          },
         },
         orderBy: [{ category: { keyNumber: 'asc' } }, { displayName: 'asc' }],
         take: limit,
@@ -173,6 +188,22 @@ export async function masterRoutes(app: FastifyInstance) {
             ? Number(finalAttributes.presentPrice)
             : null;
 
+      const osCustomRolls = (d.openingStock?.rolls ?? [])
+        .map((r) => r.rollNo?.trim().toUpperCase())
+        .filter((x): x is string => Boolean(x));
+      if (new Set(osCustomRolls).size !== osCustomRolls.length) {
+        return reply.status(400).send({ error: 'Duplicate Roll / Lot No entered in opening rolls' });
+      }
+      if (osCustomRolls.length > 0) {
+        const dupUnit = await prisma.stockUnit.findFirst({
+          where: { rollNo: { in: osCustomRolls } },
+          select: { rollNo: true },
+        });
+        if (dupUnit) {
+          return reply.status(409).send({ error: `Roll / Lot No already exists: ${dupUnit.rollNo}` });
+        }
+      }
+
       const created = await prisma.$transaction(async (tx) => {
         const item = await tx.item.create({
           data: {
@@ -205,18 +236,32 @@ export async function masterRoutes(app: FastifyInstance) {
 
         if (d.openingStock) {
           const os = d.openingStock;
-          const computedNet =
-            os.netKg > 0 ? os.netKg : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
+          const osRolls = os.rolls && os.rolls.length > 0 ? os.rolls : null;
+          const computedNet = osRolls
+            ? Number(osRolls.reduce((s, r) => s + r.netKg, 0).toFixed(3))
+            : os.netKg > 0
+              ? os.netKg
+              : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
+          const computedGross = osRolls
+            ? computedNet
+            : os.grossKg > 0
+              ? os.grossKg
+              : computedNet;
+          const computedCore = osRolls ? 0 : os.coreKg;
+          const computedMtr = osRolls
+            ? Number(osRolls.reduce((s, r) => s + (r.mtr || 0), 0).toFixed(2))
+            : os.mtr;
+          const computedNos = osRolls ? osRolls.length : os.nosRolls;
           const entryDate = os.inwardDate ? new Date(os.inwardDate) : new Date();
           const hasInvoice = Boolean(os.challanNo && os.challanNo.trim().length > 0);
           await tx.openingStock.create({
             data: {
               itemId: item.id,
-              grossKg: os.grossKg,
-              coreKg: os.coreKg,
+              grossKg: computedGross,
+              coreKg: computedCore,
               netKg: computedNet,
-              mtr: os.mtr,
-              nosRolls: os.nosRolls,
+              mtr: computedMtr,
+              nosRolls: computedNos,
               source: hasInvoice ? 'INVOICE' : 'MANUAL',
             },
           });
@@ -226,48 +271,76 @@ export async function masterRoutes(app: FastifyInstance) {
               os.packingDesc?.trim() ||
               (typeof d.attributes?.manufacturer === 'string' && d.attributes.manufacturer) ||
               'OPENING BALANCE';
-            const unit = await tx.stockUnit.create({
-              data: {
-                rollNo: `OP-${item.skuCode}`.slice(0, 75),
-                itemId: item.id,
-                vendorId: resolvedVendorId,
-                companyName: unitCompany,
-                challanNo: os.challanNo?.trim() || null,
-                inwardDate: entryDate,
-                grossKg: os.grossKg,
-                coreKg: os.coreKg,
-                initialNetKg: computedNet,
-                remainingNetKg: computedNet,
-                initialMtr: os.mtr,
-                remainingMtr: os.mtr,
-                initialNos: os.nosRolls > 0 ? os.nosRolls : 1,
-                remainingNos: os.nosRolls > 0 ? os.nosRolls : 1,
-                ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
-                status: 'IN_STOCK',
-                isOpening: !hasInvoice,
-              },
-            });
-            await tx.stockLedger.create({
-              data: {
-                movementType: hasInvoice ? 'INWARD' : 'OPENING',
-                entryDate,
-                itemId: item.id,
-                stockUnitId: unit.id,
-                vendorId: resolvedVendorId,
-                challanNo: os.challanNo?.trim() || null,
-                grossKg: os.grossKg,
-                coreKg: os.coreKg,
-                deltaNetKg: computedNet,
-                closingNetKg: computedNet,
-                deltaMtr: os.mtr,
-                closingMtr: os.mtr,
-                deltaNos: os.nosRolls > 0 ? os.nosRolls : 1,
-                closingNos: os.nosRolls > 0 ? os.nosRolls : 1,
-                ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
-                remarks: hasInvoice ? `Onboarded via Invoice ${os.challanNo}` : 'Manual Opening Stock',
-                createdById: request.user.userId,
-              },
-            });
+            const rollEntries = osRolls
+              ? osRolls.map((r, idx) => ({
+                  rollNo: (r.rollNo?.trim().toUpperCase() || `OP-${item.skuCode}-R${idx + 1}`).slice(0, 75),
+                  grossKg: Number(r.netKg.toFixed(3)),
+                  coreKg: 0,
+                  netKg: Number(r.netKg.toFixed(3)),
+                  mtr: Number((r.mtr || 0).toFixed(2)),
+                  nos: 1,
+                }))
+              : [
+                  {
+                    rollNo: `OP-${item.skuCode}`.slice(0, 75),
+                    grossKg: computedGross,
+                    coreKg: computedCore,
+                    netKg: computedNet,
+                    mtr: computedMtr,
+                    nos: computedNos > 0 ? computedNos : 1,
+                  },
+                ];
+
+            let runNet = 0;
+            let runMtr = 0;
+            let runNos = 0;
+            for (const entry of rollEntries) {
+              runNet = Number((runNet + entry.netKg).toFixed(3));
+              runMtr = Number((runMtr + entry.mtr).toFixed(2));
+              runNos += entry.nos;
+              const unit = await tx.stockUnit.create({
+                data: {
+                  rollNo: entry.rollNo,
+                  itemId: item.id,
+                  vendorId: resolvedVendorId,
+                  companyName: unitCompany,
+                  challanNo: os.challanNo?.trim() || null,
+                  inwardDate: entryDate,
+                  grossKg: entry.grossKg,
+                  coreKg: entry.coreKg,
+                  initialNetKg: entry.netKg,
+                  remainingNetKg: entry.netKg,
+                  initialMtr: entry.mtr,
+                  remainingMtr: entry.mtr,
+                  initialNos: entry.nos,
+                  remainingNos: entry.nos,
+                  ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
+                  status: 'IN_STOCK',
+                  isOpening: !hasInvoice,
+                },
+              });
+              await tx.stockLedger.create({
+                data: {
+                  movementType: hasInvoice ? 'INWARD' : 'OPENING',
+                  entryDate,
+                  itemId: item.id,
+                  stockUnitId: unit.id,
+                  vendorId: resolvedVendorId,
+                  challanNo: os.challanNo?.trim() || null,
+                  grossKg: entry.grossKg,
+                  coreKg: entry.coreKg,
+                  deltaNetKg: entry.netKg,
+                  closingNetKg: runNet,
+                  deltaMtr: entry.mtr,
+                  closingMtr: runMtr,
+                  deltaNos: entry.nos,
+                  closingNos: runNos,
+                  ratePerKg: rateNum && rateNum > 0 ? rateNum : null,
+                  remarks: hasInvoice ? `Onboarded via Invoice ${os.challanNo}` : 'Manual Opening Stock',
+                  createdById: request.user.userId,
+                },
+              });
+            }
           }
         }
 

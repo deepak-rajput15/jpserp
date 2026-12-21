@@ -20,6 +20,13 @@ import {
   getCategorySubTypeConfig,
   matchesCategorySubType,
 } from './categories.js';
+import {
+  computeCustomerPoMathAudit,
+  computeGeminiCostEstimate,
+  derivePanFromGstin,
+  inferUomPcsMultiplier,
+  suggestPartyCode,
+} from './customerPo.js';
 
 describe('DEFINE SKU Builder', () => {
   it('builds BF-PWL-TSS accurately', () => {
@@ -140,5 +147,73 @@ describe('Plastic Film Metric Formulas', () => {
     const enriched = applyPlasticFilmMetrics({ filmType: 'PET', sizeMm: 670, micron: 12, density: 1.4 });
     assert.equal(enriched.gsm, 16.8);
     assert.equal(enriched.gmsPerMtr, 11.256);
+  });
+});
+
+describe('Customer PO Intake Helpers & Verification Guards', () => {
+  it('derives buyer PAN from GSTIN, suggests CUS code, and handles TS multiplier & math audit', () => {
+    assert.equal(derivePanFromGstin('24AABCZ1234D1Z5'), 'AABCZ1234D');
+    assert.equal(derivePanFromGstin('INVALID'), '');
+    assert.equal(suggestPartyCode('Zydus Wellness Products Ltd.', ['CUSTOMER']), 'CUS-ZYDUS_WELLNESS_P');
+    assert.equal(inferUomPcsMultiplier('TS'), 1000);
+    assert.equal(inferUomPcsMultiplier('NOS'), 1);
+
+    const exact = computeCustomerPoMathAudit(
+      [{ sNo: 1, orderedQty: 60, uom: 'TS', pcsMultiplier: 1000, unitRate: 27900, gstRate: 18 }],
+      { subtotalAmount: 1674000, gstAmount: 301320, grandTotal: 1975320 }
+    );
+    assert.equal(exact.hasMismatch, false);
+    assert.equal(exact.computedGrandTotal, 1975320);
+
+    const mismatched = computeCustomerPoMathAudit(
+      [{ sNo: 1, orderedQty: 100, uom: 'NOS', unitRate: 50, taxableAmount: 5500, gstRate: 18 }],
+      { grandTotal: 5900 }
+    );
+    assert.equal(mismatched.hasMismatch, true);
+    assert.ok(mismatched.warnings.length >= 1);
+  });
+
+  it('enforces Customer PO RBAC permissions and masks financial amounts for non-rate viewers', () => {
+    const t3 = {
+      tier: 'TIER_3' as const,
+      departmentCode: 'DISPATCH' as const,
+      canViewRates: false,
+      allowedModules: ['DISPATCH'],
+    };
+    const t2 = {
+      tier: 'TIER_2' as const,
+      departmentCode: 'DISPATCH' as const,
+      canViewRates: false,
+      allowedModules: ['DISPATCH'],
+    };
+    assert.equal(hasPermission(t3, 'CUSTOMER_PO_READ'), true);
+    assert.equal(hasPermission(t3, 'CUSTOMER_PO_CREATE'), true);
+    assert.equal(hasPermission(t3, 'CUSTOMER_PO_VERIFY'), false);
+    assert.equal(hasPermission(t2, 'CUSTOMER_PO_VERIFY'), true);
+
+    const sanitized = sanitizeRates(
+      { poNumber: '4500076215', grandTotal: 1975320, estimatedCostInr: 0.25, items: [{ unitRate: 27900, orderedQty: 60 }] },
+      false
+    );
+    assert.equal(sanitized.grandTotal, null);
+    assert.equal(sanitized.estimatedCostInr, null);
+    assert.equal(sanitized.items[0].unitRate, null);
+    assert.equal(sanitized.items[0].orderedQty, 60);
+  });
+
+  it('calculates Gemini 2.5 Flash USD/INR cost accurately from prompt, output, and thinking tokens', () => {
+    const cost = computeGeminiCostEstimate({
+      promptTokens: 2000,
+      candidatesTokens: 400,
+      thoughtsTokens: 1600,
+      usdToInr: 86,
+    });
+    // input: 2000 / 1e6 * 0.30 = 0.0006
+    // output+thinking: 2000 / 1e6 * 2.50 = 0.0050 -> total = 0.0056 USD * 86 = 0.4816 INR
+    assert.equal(cost.totalTokens, 4000);
+    assert.equal(cost.inputCostUsd, 0.0006);
+    assert.equal(cost.outputCostUsd, 0.005);
+    assert.equal(cost.totalCostUsd, 0.0056);
+    assert.equal(cost.totalCostInr, 0.4816);
   });
 });

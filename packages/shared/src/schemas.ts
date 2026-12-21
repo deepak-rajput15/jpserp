@@ -122,6 +122,12 @@ export const createLinerSpecSchema = z.object({
   notes: z.string().max(200).optional(),
 });
 
+export const rollSplitEntrySchema = z.object({
+  rollNo: z.string().max(80).trim().optional().or(z.literal('')),
+  netKg: z.number().positive('Roll Net Weight must be > 0'),
+  mtr: z.number().min(0).default(0),
+});
+
 export const createItemSchema = z.object({
   categoryCode: z.string().min(2),
   skuCode: z.string().min(2).max(80).trim().toUpperCase().optional(),
@@ -144,6 +150,7 @@ export const createItemSchema = z.object({
       inwardDate: z.string().optional(),
       ratePerKg: z.number().nonnegative().optional().nullable(),
       packingDesc: z.string().max(60).trim().optional(),
+      rolls: z.array(rollSplitEntrySchema).max(100).optional(),
     })
     .optional(),
 });
@@ -159,35 +166,95 @@ export const upsertVendorRateSchema = z.object({
 
 // ---- MODULE 2: INWARD / OUTWARD & ROLL LEDGER ----
 
-export const inwardEntrySchema = z.object({
-  entryDate: z.string().optional(),
-  itemId: z.string().uuid(),
-  vendorId: z.string().uuid().optional().nullable(),
-  companyName: z.string().max(120).trim().optional().or(z.literal('')),
-  challanNo: z.string().max(60).trim().optional().or(z.literal('')),
-  rollNo: z.string().max(80).trim().optional().or(z.literal('')),
-  grossKg: z.number().positive('Gross weight must be > 0'),
-  coreKg: z.number().min(0).default(0),
-  mtrMode: z.enum(['AUTO', 'MANUAL']).default('MANUAL'),
-  mtr: z.number().min(0).default(0),
-  nosCount: z.number().int().min(0).default(1),
-  balanceRoll: z.boolean().default(true),
-  ratePerKg: z.number().nonnegative().optional().nullable(),
-  remarks: z.string().max(300).optional(),
-});
+export const inwardEntrySchema = z
+  .object({
+    entryDate: z.string().optional(),
+    itemId: z.string().uuid(),
+    vendorId: z.string().uuid().optional().nullable(),
+    companyName: z.string().max(120).trim().optional().or(z.literal('')),
+    challanNo: z.string().max(60).trim().optional().or(z.literal('')),
+    rollNo: z.string().max(80).trim().optional().or(z.literal('')),
+    grossKg: z.number().min(0).default(0),
+    coreKg: z.number().min(0).default(0),
+    netKg: z.number().min(0).optional(),
+    mtrMode: z.enum(['AUTO', 'MANUAL']).default('MANUAL'),
+    mtr: z.number().min(0).default(0),
+    nosCount: z.number().int().min(0).default(1),
+    balanceRoll: z.boolean().default(true),
+    ratePerKg: z.number().nonnegative().optional().nullable(),
+    remarks: z.string().max(300).optional(),
+    rolls: z.array(rollSplitEntrySchema).max(100).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.rolls && d.rolls.length > 0) return;
+    if ((d.netKg ?? 0) > 0 && d.grossKg === 0 && d.coreKg === 0) return;
+    if (d.grossKg <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Gross weight must be > 0 (or provide roll net weights)',
+        path: ['grossKg'],
+      });
+    } else if (d.grossKg <= d.coreKg) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Gross Kg must be greater than Core Kg',
+        path: ['grossKg'],
+      });
+    }
+  });
 
-export const outwardEntrySchema = z.object({
-  entryDate: z.string().optional(),
+export const outwardRollLineSchema = z.object({
   stockUnitId: z.string().uuid(),
   issueKg: z.number().positive('Issue weight must be > 0'),
   issueMtr: z.number().min(0).default(0),
   issueNos: z.number().int().min(0).default(0),
   balanceRoll: z.boolean().default(true),
-  departmentCode: departmentCodeSchema,
-  jobName: z.string().min(1, 'Job Name is required').max(120).trim(),
-  usedIn: z.string().max(120).trim().optional().or(z.literal('')),
-  remarks: z.string().max(300).optional(),
 });
+
+export const outwardEntrySchema = z
+  .object({
+    entryDate: z.string().optional(),
+    stockUnitId: z.string().uuid().optional(),
+    issueKg: z.number().positive('Issue weight must be > 0').optional(),
+    issueMtr: z.number().min(0).default(0),
+    issueNos: z.number().int().min(0).default(0),
+    balanceRoll: z.boolean().default(true),
+    items: z.array(outwardRollLineSchema).min(1).max(100).optional(),
+    departmentCode: departmentCodeSchema,
+    jobName: z.string().min(1, 'Job Name is required').max(120).trim(),
+    usedIn: z.string().max(120).trim().optional().or(z.literal('')),
+    remarks: z.string().max(300).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.items && d.items.length > 0) return;
+    if (!d.stockUnitId || !(d.issueKg && d.issueKg > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Select at least one Roll / Lot with Issue Weight > 0',
+        path: ['stockUnitId'],
+      });
+    }
+  });
+
+export const balanceReturnRollLineSchema = z
+  .object({
+    stockUnitId: z.string().uuid(),
+    grossKg: z.number().min(0).default(0),
+    coreKg: z.number().min(0).default(0),
+    netKg: z.number().min(0).optional(),
+    mtr: z.number().min(0).default(0),
+    nosCount: z.number().int().min(0).default(1),
+  })
+  .superRefine((l, ctx) => {
+    if ((l.netKg ?? 0) > 0 && l.grossKg === 0 && l.coreKg === 0) return;
+    if (l.grossKg <= 0 || l.grossKg <= l.coreKg) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Return weight must exceed Core Kg',
+        path: ['grossKg'],
+      });
+    }
+  });
 
 export const balanceReturnEntrySchema = z
   .object({
@@ -197,16 +264,35 @@ export const balanceReturnEntrySchema = z
     rollNo: z.string().max(80).trim().optional().or(z.literal('')),
     departmentCode: departmentCodeSchema,
     jobName: z.string().min(1, 'Job / Return Ref is required').max(120).trim(),
-    grossKg: z.number().positive('Gross weight must be > 0'),
+    grossKg: z.number().min(0).default(0),
     coreKg: z.number().min(0).default(0),
+    netKg: z.number().min(0).optional(),
     mtrMode: z.enum(['AUTO', 'MANUAL']).default('MANUAL'),
     mtr: z.number().min(0).default(0),
     nosCount: z.number().int().min(0).default(1),
     remarks: z.string().max(300).optional(),
+    items: z.array(balanceReturnRollLineSchema).min(1).max(100).optional(),
+    rolls: z.array(rollSplitEntrySchema).max(100).optional(),
   })
-  .refine((d) => Boolean(d.stockUnitId || d.itemId), {
-    message: 'Select either an original issued Roll / Lot or a Master Item',
-    path: ['stockUnitId'],
+  .superRefine((d, ctx) => {
+    if (d.items && d.items.length > 0) return;
+    if (d.itemId && d.rolls && d.rolls.length > 0) return;
+    if (!d.stockUnitId && !d.itemId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Select either original issued Roll(s) or a Master Item',
+        path: ['stockUnitId'],
+      });
+      return;
+    }
+    if ((d.netKg ?? 0) > 0 && d.grossKg === 0 && d.coreKg === 0) return;
+    if (d.grossKg <= 0 || d.grossKg <= d.coreKg) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Gross Kg must be greater than Core Kg (or provide Net Kg)',
+        path: ['grossKg'],
+      });
+    }
   });
 
 // ---- MODULE 3: PRODUCTION, LAMINATION, PARTY KP & WASTAGE ----
@@ -541,6 +627,120 @@ export const updateMyProfileSchema = z.object({
   bloodGroup: z.string().max(12).trim().optional().or(z.literal('')).nullable(),
   joiningDate: z.string().max(20).trim().optional().or(z.literal('')).nullable(),
   avatarUrl: updateMyAvatarSchema.shape.avatarUrl.optional(),
+});
+
+// ---- MODULE 7: AI CUSTOMER PO INTAKE & SALES ORDERS ----
+
+export const customerOrderStatusSchema = z.enum([
+  'DRAFT_REVIEW',
+  'CONFIRMED',
+  'IN_PRODUCTION',
+  'PARTIAL_DISPATCHED',
+  'COMPLETED',
+  'CANCELLED',
+]);
+
+export const extractCustomerPoSchema = z.object({
+  fileName: z.string().min(1, 'File name required').max(200).trim(),
+  mimeType: z.string().min(3, 'MIME type required').max(120).trim(),
+  fileBase64: z.string().min(16, 'File payload cannot be empty').max(28000000, 'File too large (max ~20MB)'),
+});
+
+export const inlineNewCustomerSchema = z.object({
+  name: z.string().min(2, 'Customer legal name required').max(140).trim(),
+  partyCode: z.string().max(24).trim().toUpperCase().optional().or(z.literal('')),
+  gstin: z.string().max(20).trim().toUpperCase().optional().or(z.literal('')).nullable(),
+  pan: z.string().max(16).trim().toUpperCase().optional().or(z.literal('')).nullable(),
+  city: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  state: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  pincode: z.string().max(12).trim().optional().or(z.literal('')).nullable(),
+  address: z.string().max(400).trim().optional().or(z.literal('')).nullable(),
+  email: z.string().email('Invalid customer email').max(120).trim().optional().or(z.literal('')).nullable(),
+  phone: z.string().max(40).trim().optional().or(z.literal('')).nullable(),
+  creditDays: z.coerce.number().int().min(0).max(365).default(30),
+});
+
+export const customerOrderItemInputSchema = z.object({
+  sNo: z.coerce.number().int().positive(),
+  itemId: z.string().uuid().optional().nullable().or(z.literal('')),
+  buyerItemCode: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  hsnCode: z.string().max(24).trim().optional().or(z.literal('')).nullable(),
+  itemDescription: z.string().min(1, 'Item description required').max(400).trim(),
+  orderedQty: z.coerce.number().positive('Ordered qty must be > 0'),
+  uom: z.string().min(1).max(20).trim().toUpperCase().default('NOS'),
+  pcsMultiplier: z.coerce.number().int().positive().max(100000).default(1),
+  unitRate: z.coerce.number().nonnegative().default(0),
+  taxableAmount: z.coerce.number().nonnegative().optional().nullable(),
+  gstRate: z.coerce.number().min(0).max(50).default(18),
+  gstAmount: z.coerce.number().nonnegative().optional().nullable(),
+  lineTotal: z.coerce.number().nonnegative().optional().nullable(),
+  deliveryDate: z.string().max(40).optional().nullable().or(z.literal('')),
+  techSpecs: z.record(z.unknown()).optional().default({}),
+});
+
+export const normalizedPoFileSchema = z.object({
+  fileName: z.string().min(1).max(200).trim(),
+  mimeType: z.string().min(3).max(120).trim(),
+  fileBase64: z.string().min(16).max(28000000),
+  pageCount: z.coerce.number().int().positive().default(1),
+  pagesSent: z.array(z.coerce.number().int().positive()).default([]),
+});
+
+export const createCustomerOrderSchema = z.object({
+  poNumber: z.string().min(1, 'Customer PO number required').max(80).trim(),
+  poDate: z.string().min(4, 'PO date required').max(40).trim(),
+  amendmentNo: z.string().max(24).trim().optional().default(''),
+  amendmentDate: z.string().max(40).trim().optional().nullable().or(z.literal('')),
+  deliveryDate: z.string().max(40).trim().optional().nullable().or(z.literal('')),
+  customerId: z.string().uuid().optional().nullable().or(z.literal('')),
+  inlineNewCustomer: inlineNewCustomerSchema.optional().nullable(),
+  buyerNameRaw: z.string().max(180).trim().optional().nullable().or(z.literal('')),
+  buyerGstin: z.string().max(24).trim().toUpperCase().optional().nullable().or(z.literal('')),
+  buyerAddress: z.string().max(500).trim().optional().nullable().or(z.literal('')),
+  buyerState: z.string().max(80).trim().optional().nullable().or(z.literal('')),
+  shipToAddress: z.string().max(500).trim().optional().nullable().or(z.literal('')),
+  paymentTerms: z.string().max(200).trim().optional().nullable().or(z.literal('')),
+  incoterms: z.string().max(120).trim().optional().nullable().or(z.literal('')),
+  subtotalAmount: z.coerce.number().nonnegative().optional().nullable(),
+  gstAmount: z.coerce.number().nonnegative().optional().nullable(),
+  grandTotal: z.coerce.number().nonnegative().optional().nullable(),
+  currency: z.string().max(8).trim().toUpperCase().default('INR'),
+  remarks: z.string().max(1000).trim().optional().nullable().or(z.literal('')),
+  sourceType: z.enum(['AI_PDF', 'AI_IMAGE', 'MANUAL']).default('AI_PDF'),
+  status: z.enum(['DRAFT_REVIEW', 'CONFIRMED']).default('CONFIRMED'),
+  watermarkAck: z.boolean().optional().default(false),
+  aiConfidence: z.coerce.number().min(0).max(1).optional().nullable(),
+  aiModel: z.string().max(80).optional().nullable(),
+  aiMode: z.string().max(80).optional().nullable(),
+  aiWarnings: z.array(z.string()).default([]),
+  aiExtractedRaw: z.unknown().optional().nullable(),
+  usageLogId: z.string().uuid().optional().nullable(),
+  normalizedFile: normalizedPoFileSchema.optional().nullable(),
+  saveItemMappings: z.boolean().optional().default(true),
+  items: z.array(customerOrderItemInputSchema).min(1, 'At least one PO line item is required'),
+});
+
+export const updateCustomerOrderSchema = z.object({
+  poNumber: z.string().min(1).max(80).trim().optional(),
+  poDate: z.string().max(40).trim().optional(),
+  amendmentNo: z.string().max(24).trim().optional(),
+  amendmentDate: z.string().max(40).trim().optional().nullable().or(z.literal('')),
+  deliveryDate: z.string().max(40).trim().optional().nullable().or(z.literal('')),
+  customerId: z.string().uuid().optional(),
+  inlineNewCustomer: inlineNewCustomerSchema.optional().nullable(),
+  shipToAddress: z.string().max(500).trim().optional().nullable().or(z.literal('')),
+  paymentTerms: z.string().max(200).trim().optional().nullable().or(z.literal('')),
+  incoterms: z.string().max(120).trim().optional().nullable().or(z.literal('')),
+  remarks: z.string().max(1000).trim().optional().nullable().or(z.literal('')),
+  status: customerOrderStatusSchema.optional(),
+  saveItemMappings: z.boolean().optional().default(true),
+  items: z.array(customerOrderItemInputSchema).min(1).optional(),
+});
+
+export const aiConfigSchema = z.object({
+  geminiApiKey: z.string().max(240).trim().optional(),
+  clearApiKey: z.boolean().optional().default(false),
+  aiThinkingBudget: z.coerce.number().int().min(-1).max(8192).optional(),
 });
 
 

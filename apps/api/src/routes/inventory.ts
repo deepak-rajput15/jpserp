@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Prisma } from '@prisma/client';
 import {
   balanceReturnEntrySchema,
   canUserViewRates,
@@ -32,6 +33,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           po_descriptions: string[];
           base_uom: string;
           secondary_uom: string | null;
+          attributes: Prisma.JsonValue;
           min_stock_alert: string;
           category_code: string;
           category_name: string;
@@ -61,6 +63,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ), ARRAY[]::text[]) AS po_descriptions,
           i.base_uom,
           i.secondary_uom,
+          i.attributes,
           i.min_stock_alert::text,
           c.code AS category_code,
           c.name AS category_name,
@@ -115,6 +118,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
             poDescriptions: r.po_descriptions ?? [],
             baseUom: r.base_uom,
             secondaryUom: r.secondary_uom,
+            attributes: (r.attributes && typeof r.attributes === 'object' ? r.attributes : {}) as Record<string, unknown>,
             minStockAlert: minAlert,
             categoryCode: r.category_code,
             categoryName: r.category_name,
@@ -239,7 +243,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     }
   );
 
-  // 3. Inward Entry (GRN -> creates StockUnit + appends INWARD StockLedger)
+  // 3. Inward Entry (GRN -> creates 1 or N bifurcated StockUnits + INWARD StockLedgers)
   app.post(
     '/api/v1/inventory/inward',
     { preHandler: [app.authenticate, requirePermission('INWARD_CREATE')] },
@@ -249,8 +253,10 @@ export async function inventoryRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
+      const hasSplitRolls = Array.isArray(d.rolls) && d.rolls.length > 0;
+      const isNetOnly = (d.netKg ?? 0) > 0 && d.grossKg === 0 && d.coreKg === 0;
 
-      if (d.grossKg <= d.coreKg) {
+      if (!hasSplitRolls && !isNetOnly && d.grossKg <= d.coreKg) {
         return reply.status(400).send({ error: 'Gross Kg must be greater than Core Kg' });
       }
 
@@ -262,94 +268,168 @@ export async function inventoryRoutes(app: FastifyInstance) {
         return reply.status(404).send({ error: 'Item not found or inactive' });
       }
 
-      const netKg = Number((d.grossKg - d.coreKg).toFixed(3));
       const attrs = (item.attributes ?? {}) as Record<string, unknown>;
       const gmsPerMtr = Number(attrs.gmsPerMtr || 0);
-      let computedMtr = d.mtr;
-      if (d.mtrMode === 'AUTO' && gmsPerMtr > 0) {
-        computedMtr = Number(((netKg * 1000) / gmsPerMtr).toFixed(2));
-      }
-
       const entryDate = d.entryDate ? new Date(d.entryDate) : new Date();
       const dateTag = entryDate.toISOString().slice(0, 10).replace(/-/g, '');
-      const rollNo =
-        d.rollNo?.trim().toUpperCase() ||
-        `RL-${dateTag}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const baseRand = Math.floor(1000 + Math.random() * 9000);
 
-      const existingRoll = await prisma.stockUnit.findUnique({ where: { rollNo } });
+      const entriesToCreate = hasSplitRolls
+        ? d.rolls!.map((r, idx) => {
+            const netKg = Number(r.netKg.toFixed(3));
+            const computedMtr =
+              r.mtr > 0
+                ? Number(r.mtr.toFixed(2))
+                : d.mtrMode === 'AUTO' && gmsPerMtr > 0
+                  ? Number(((netKg * 1000) / gmsPerMtr).toFixed(2))
+                  : 0;
+            const customNo = r.rollNo?.trim().toUpperCase();
+            const fallbackSingleNo = d.rolls!.length === 1 ? d.rollNo?.trim().toUpperCase() : '';
+            const rollNo =
+              customNo ||
+              fallbackSingleNo ||
+              `RL-${dateTag}-${baseRand}${d.rolls!.length > 1 ? `-${idx + 1}` : ''}`;
+            return {
+              rollNo: rollNo.slice(0, 75),
+              grossKg: netKg,
+              coreKg: 0,
+              netKg,
+              mtr: computedMtr,
+              nosCount: 1,
+            };
+          })
+        : (() => {
+            const netKg = isNetOnly
+              ? Number(d.netKg!.toFixed(3))
+              : Number((d.grossKg - d.coreKg).toFixed(3));
+            const computedMtr =
+              d.mtrMode === 'AUTO' && gmsPerMtr > 0
+                ? Number(((netKg * 1000) / gmsPerMtr).toFixed(2))
+                : d.mtr;
+            const rollNo =
+              d.rollNo?.trim().toUpperCase() || `RL-${dateTag}-${baseRand}`;
+            return [
+              {
+                rollNo: rollNo.slice(0, 75),
+                grossKg: isNetOnly ? netKg : d.grossKg,
+                coreKg: isNetOnly ? 0 : d.coreKg,
+                netKg,
+                mtr: computedMtr,
+                nosCount: d.nosCount,
+              },
+            ];
+          })();
+
+      const allRollNos = entriesToCreate.map((e) => e.rollNo);
+      if (new Set(allRollNos).size !== allRollNos.length) {
+        return reply.status(400).send({ error: 'Duplicate Roll / Lot No in bifurcated roll rows' });
+      }
+      const existingRoll = await prisma.stockUnit.findFirst({
+        where: { rollNo: { in: allRollNos } },
+        select: { rollNo: true },
+      });
       if (existingRoll) {
-        return reply.status(409).send({ error: `Roll / Lot No already exists: ${rollNo}` });
+        return reply.status(409).send({ error: `Roll / Lot No already exists: ${existingRoll.rollNo}` });
       }
 
       const allowRate = canUserViewRates(request.user);
       const safeRate = allowRate && d.ratePerKg != null ? d.ratePerKg : null;
 
       const result = await prisma.$transaction(async (tx) => {
-        const unit = await tx.stockUnit.create({
-          data: {
-            rollNo,
-            itemId: item.id,
-            vendorId: d.vendorId ?? null,
-            companyName: d.companyName || null,
-            challanNo: d.challanNo || null,
-            inwardDate: entryDate,
-            grossKg: d.grossKg,
-            coreKg: d.coreKg,
-            initialNetKg: netKg,
-            remainingNetKg: netKg,
-            initialMtr: computedMtr,
-            remainingMtr: computedMtr,
-            initialNos: d.nosCount,
-            remainingNos: d.nosCount,
-            mtrMode: d.mtrMode,
-            balanceRoll: d.balanceRoll,
-            ratePerKg: safeRate,
-            status: 'IN_STOCK',
-            isOpening: false,
-          },
-          include: {
-            item: { select: { id: true, skuCode: true, displayName: true } },
-            vendor: { select: { id: true, name: true } },
-          },
-        });
-
         const itemTotalAgg = await tx.stockUnit.aggregate({
           where: { itemId: item.id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
           _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
         });
 
-        const ledger = await tx.stockLedger.create({
-          data: {
-            movementType: 'INWARD',
-            entryDate,
-            itemId: item.id,
-            stockUnitId: unit.id,
-            vendorId: d.vendorId ?? null,
-            challanNo: d.challanNo || null,
-            grossKg: d.grossKg,
-            coreKg: d.coreKg,
-            deltaNetKg: netKg,
-            closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? netKg),
-            deltaMtr: computedMtr,
-            closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? computedMtr),
-            deltaNos: d.nosCount,
-            closingNos: Number(itemTotalAgg._sum.remainingNos ?? d.nosCount),
-            balanceRoll: d.balanceRoll,
-            ratePerKg: safeRate,
-            remarks: d.remarks ?? null,
-            createdById: request.user.userId,
-          },
-        });
+        let runningNet = Number(itemTotalAgg._sum.remainingNetKg ?? 0);
+        let runningMtr = Number(itemTotalAgg._sum.remainingMtr ?? 0);
+        let runningNos = Number(itemTotalAgg._sum.remainingNos ?? 0);
 
-        return { unit, ledger };
+        const createdUnits = [];
+        const createdLedgers = [];
+
+        for (const entry of entriesToCreate) {
+          runningNet = Number((runningNet + entry.netKg).toFixed(3));
+          runningMtr = Number((runningMtr + entry.mtr).toFixed(2));
+          runningNos += entry.nosCount;
+
+          const unit = await tx.stockUnit.create({
+            data: {
+              rollNo: entry.rollNo,
+              itemId: item.id,
+              vendorId: d.vendorId ?? null,
+              companyName: d.companyName || null,
+              challanNo: d.challanNo || null,
+              inwardDate: entryDate,
+              grossKg: entry.grossKg,
+              coreKg: entry.coreKg,
+              initialNetKg: entry.netKg,
+              remainingNetKg: entry.netKg,
+              initialMtr: entry.mtr,
+              remainingMtr: entry.mtr,
+              initialNos: entry.nosCount,
+              remainingNos: entry.nosCount,
+              mtrMode: d.mtrMode,
+              balanceRoll: d.balanceRoll,
+              ratePerKg: safeRate,
+              status: 'IN_STOCK',
+              isOpening: false,
+            },
+            include: {
+              item: { select: { id: true, skuCode: true, displayName: true } },
+              vendor: { select: { id: true, name: true } },
+            },
+          });
+
+          const ledger = await tx.stockLedger.create({
+            data: {
+              movementType: 'INWARD',
+              entryDate,
+              itemId: item.id,
+              stockUnitId: unit.id,
+              vendorId: d.vendorId ?? null,
+              challanNo: d.challanNo || null,
+              grossKg: entry.grossKg,
+              coreKg: entry.coreKg,
+              deltaNetKg: entry.netKg,
+              closingNetKg: runningNet,
+              deltaMtr: entry.mtr,
+              closingMtr: runningMtr,
+              deltaNos: entry.nosCount,
+              closingNos: runningNos,
+              balanceRoll: d.balanceRoll,
+              ratePerKg: safeRate,
+              remarks: d.remarks ?? null,
+              createdById: request.user.userId,
+            },
+          });
+
+          createdUnits.push(unit);
+          createdLedgers.push(ledger);
+        }
+
+        return {
+          unit: createdUnits[0],
+          units: createdUnits,
+          ledger: createdLedgers[0],
+          count: createdUnits.length,
+        };
       });
 
+      const totalNet = Number(entriesToCreate.reduce((s, e) => s + e.netKg, 0).toFixed(3));
+      const totalMtr = Number(entriesToCreate.reduce((s, e) => s + e.mtr, 0).toFixed(2));
       await recordAuditLog(prisma, {
         userId: request.user.userId,
         action: 'INWARD_CREATE',
         entityType: 'STOCK_UNIT',
         entityId: result.unit.id,
-        after: { rollNo: result.unit.rollNo, itemSku: item.skuCode, netKg, mtr: computedMtr },
+        after: {
+          rollNo: result.count > 1 ? `${result.unit.rollNo} (+${result.count - 1} more)` : result.unit.rollNo,
+          itemSku: item.skuCode,
+          netKg: totalNet,
+          mtr: totalMtr,
+          rollCount: result.count,
+        },
       });
 
       return reply.status(201).send(
@@ -357,13 +437,15 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ? result
           : {
               unit: { ...result.unit, ratePerKg: null },
+              units: result.units.map((u) => ({ ...u, ratePerKg: null })),
               ledger: { ...result.ledger, ratePerKg: null },
+              count: result.count,
             }
       );
     }
   );
 
-  // 4. Outward Issue (Dept / Job allocation with PostgreSQL SELECT ... FOR UPDATE lock)
+  // 4. Outward Issue (Dept / Job allocation across 1 or N rolls with PostgreSQL FOR UPDATE lock)
   app.post(
     '/api/v1/inventory/outward',
     { preHandler: [app.authenticate, requirePermission('OUTWARD_CREATE')] },
@@ -373,10 +455,29 @@ export async function inventoryRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
+      const lines =
+        d.items && d.items.length > 0
+          ? d.items
+          : [
+              {
+                stockUnitId: d.stockUnitId!,
+                issueKg: d.issueKg!,
+                issueMtr: d.issueMtr,
+                issueNos: d.issueNos,
+                balanceRoll: d.balanceRoll,
+              },
+            ];
+
+      const requestedIds = lines.map((l) => l.stockUnitId);
+      if (new Set(requestedIds).size !== requestedIds.length) {
+        return reply.status(400).send({ error: 'Duplicate roll selected in outward issue list.' });
+      }
+
       const entryDate = d.entryDate ? new Date(d.entryDate) : new Date();
 
       const txResult = await prisma.$transaction(async (tx) => {
-        // Row-level lock prevents two storekeepers from issuing the same roll concurrently
+        const sortedIds = [...requestedIds].sort();
+        // Deterministic row-level lock ordering prevents deadlocks across concurrent multi-roll issues
         const lockedRows = await tx.$queryRaw<
           Array<{
             id: string;
@@ -391,101 +492,128 @@ export async function inventoryRoutes(app: FastifyInstance) {
         >`
           SELECT id, roll_no, item_id, remaining_net_kg::text, remaining_mtr::text, remaining_nos, status::text, rate_per_kg::text
           FROM stock_units
-          WHERE id = ${d.stockUnitId}
+          WHERE id IN (${Prisma.join(sortedIds)})
+          ORDER BY id ASC
           FOR UPDATE
         `;
 
-        if (lockedRows.length === 0) {
-          return { errorStatus: 404, errorMsg: 'Roll / Lot not found' as string };
+        const rowMap = new Map(lockedRows.map((r) => [r.id, r]));
+        const validated = [];
+
+        for (const line of lines) {
+          const unit = rowMap.get(line.stockUnitId);
+          if (!unit) {
+            return { errorStatus: 404, errorMsg: 'Roll / Lot not found' as string };
+          }
+          if (unit.status === 'CONSUMED' || unit.status === 'REJECTED') {
+            return {
+              errorStatus: 409,
+              errorMsg: `Roll ${unit.roll_no} is already ${unit.status}`,
+            };
+          }
+
+          const remKg = Number(unit.remaining_net_kg);
+          const remMtr = Number(unit.remaining_mtr);
+          const remNos = Number(unit.remaining_nos);
+
+          if (line.issueKg > remKg + 0.0001) {
+            return {
+              errorStatus: 409,
+              errorMsg: `Insufficient stock on ${unit.roll_no}. Available: ${remKg} kg`,
+            };
+          }
+
+          const newRemKg = Math.max(0, Number((remKg - line.issueKg).toFixed(3)));
+          if (!line.balanceRoll && newRemKg > 0.001) {
+            return {
+              errorStatus: 400,
+              errorMsg: `${unit.roll_no}: Balance Roll is set to NO — please issue full remaining ${remKg} kg (or toggle Balance Left = YES).`,
+            };
+          }
+
+          const newRemMtr = Math.max(0, Number((remMtr - line.issueMtr).toFixed(2)));
+          const newRemNos = Math.max(0, remNos - line.issueNos);
+          const newStatus: 'CONSUMED' | 'PARTIAL' =
+            newRemKg <= 0.0001 || !line.balanceRoll ? 'CONSUMED' : 'PARTIAL';
+
+          validated.push({ unit, line, newRemKg, newRemMtr, newRemNos, newStatus });
         }
 
-        const unit = lockedRows[0];
-        if (unit.status === 'CONSUMED' || unit.status === 'REJECTED') {
-          return {
-            errorStatus: 409,
-            errorMsg: `Roll ${unit.roll_no} is already ${unit.status}`,
-          };
+        const updatedUnits = [];
+        const createdLedgers = [];
+
+        for (const v of validated) {
+          const updatedUnit = await tx.stockUnit.update({
+            where: { id: v.unit.id },
+            data: {
+              remainingNetKg: v.newRemKg,
+              remainingMtr: v.newRemMtr,
+              remainingNos: v.newRemNos,
+              balanceRoll: v.newStatus !== 'CONSUMED',
+              status: v.newStatus,
+            },
+            include: {
+              item: { select: { id: true, skuCode: true, displayName: true } },
+            },
+          });
+
+          const itemTotalAgg = await tx.stockUnit.aggregate({
+            where: { itemId: v.unit.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+            _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
+          });
+
+          const ledger = await tx.stockLedger.create({
+            data: {
+              movementType: 'OUTWARD_ISSUE',
+              entryDate,
+              itemId: v.unit.item_id,
+              stockUnitId: v.unit.id,
+              departmentCode: d.departmentCode,
+              jobName: d.jobName,
+              usedIn: d.usedIn || null,
+              deltaNetKg: -v.line.issueKg,
+              closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? 0),
+              deltaMtr: -v.line.issueMtr,
+              closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? 0),
+              deltaNos: -v.line.issueNos,
+              closingNos: Number(itemTotalAgg._sum.remainingNos ?? 0),
+              balanceRoll: v.newStatus !== 'CONSUMED',
+              ratePerKg: v.unit.rate_per_kg ? Number(v.unit.rate_per_kg) : null,
+              remarks: d.remarks ?? null,
+              createdById: request.user.userId,
+            },
+          });
+
+          updatedUnits.push(updatedUnit);
+          createdLedgers.push(ledger);
         }
 
-        const remKg = Number(unit.remaining_net_kg);
-        const remMtr = Number(unit.remaining_mtr);
-        const remNos = Number(unit.remaining_nos);
-
-        if (d.issueKg > remKg + 0.0001) {
-          return {
-            errorStatus: 409,
-            errorMsg: `Insufficient stock on ${unit.roll_no}. Available: ${remKg} kg`,
-          };
-        }
-
-        const newRemKg = Math.max(0, Number((remKg - d.issueKg).toFixed(3)));
-        if (!d.balanceRoll && newRemKg > 0.001) {
-          return {
-            errorStatus: 400,
-            errorMsg: `Balance Roll is set to NO — please issue full remaining ${remKg} kg (or toggle Balance Roll = YES).`,
-          };
-        }
-
-        const newRemMtr = Math.max(0, Number((remMtr - d.issueMtr).toFixed(2)));
-        const newRemNos = Math.max(0, remNos - d.issueNos);
-        const newStatus = newRemKg <= 0.0001 || !d.balanceRoll ? 'CONSUMED' : 'PARTIAL';
-
-        const updatedUnit = await tx.stockUnit.update({
-          where: { id: unit.id },
-          data: {
-            remainingNetKg: newRemKg,
-            remainingMtr: newRemMtr,
-            remainingNos: newRemNos,
-            balanceRoll: newStatus !== 'CONSUMED',
-            status: newStatus,
-          },
-          include: {
-            item: { select: { id: true, skuCode: true, displayName: true } },
-          },
-        });
-
-        const itemTotalAgg = await tx.stockUnit.aggregate({
-          where: { itemId: unit.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
-          _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
-        });
-
-        const ledger = await tx.stockLedger.create({
-          data: {
-            movementType: 'OUTWARD_ISSUE',
-            entryDate,
-            itemId: unit.item_id,
-            stockUnitId: unit.id,
-            departmentCode: d.departmentCode,
-            jobName: d.jobName,
-            usedIn: d.usedIn || null,
-            deltaNetKg: -d.issueKg,
-            closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? 0),
-            deltaMtr: -d.issueMtr,
-            closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? 0),
-            deltaNos: -d.issueNos,
-            closingNos: Number(itemTotalAgg._sum.remainingNos ?? 0),
-            balanceRoll: newStatus !== 'CONSUMED',
-            ratePerKg: unit.rate_per_kg ? Number(unit.rate_per_kg) : null,
-            remarks: d.remarks ?? null,
-            createdById: request.user.userId,
-          },
-        });
-
-        return { updatedUnit, ledger };
+        return {
+          updatedUnit: updatedUnits[0],
+          updatedUnits,
+          ledger: createdLedgers[0],
+          ledgers: createdLedgers,
+          count: updatedUnits.length,
+        };
       });
 
       if ('errorStatus' in txResult) {
         return reply.status(txResult.errorStatus as number).send({ error: txResult.errorMsg });
       }
 
+      const totalIssuedKg = Number(lines.reduce((s, l) => s + l.issueKg, 0).toFixed(3));
       await recordAuditLog(prisma, {
         userId: request.user.userId,
         action: 'OUTWARD_ISSUE',
         entityType: 'STOCK_UNIT',
         entityId: txResult.updatedUnit.id,
         after: {
-          rollNo: txResult.updatedUnit.rollNo,
-          issuedKg: d.issueKg,
+          rollNo:
+            txResult.count > 1
+              ? `${txResult.updatedUnit.rollNo} (+${txResult.count - 1} more)`
+              : txResult.updatedUnit.rollNo,
+          issuedKg: totalIssuedKg,
+          rollCount: txResult.count,
           remainingKg: Number(txResult.updatedUnit.remainingNetKg),
           dept: d.departmentCode,
           jobName: d.jobName,
@@ -496,7 +624,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     }
   );
 
-  // 4b. Production Balance Roll Return (Internal Floor Return -> updates original Roll or creates RET unit + RETURN StockLedger)
+  // 4b. Production Balance Roll Return (Internal Floor Return -> updates original Roll(s) or creates RET unit(s) + RETURN StockLedger)
   app.post(
     '/api/v1/inventory/return',
     { preHandler: [app.authenticate, requirePermission('INWARD_CREATE'), requireModule('STORE')] },
@@ -506,23 +634,91 @@ export async function inventoryRoutes(app: FastifyInstance) {
         return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
       }
       const d = parsed.data;
-
-      if (d.grossKg <= d.coreKg) {
-        return reply.status(400).send({ error: 'Gross Kg must be greater than Core Kg' });
-      }
-
-      const netKg = Number((d.grossKg - d.coreKg).toFixed(3));
       const entryDate = d.entryDate ? new Date(d.entryDate) : new Date();
       const dateTag = entryDate.toISOString().slice(0, 10).replace(/-/g, '');
 
-      const txResult = await prisma.$transaction(async (tx) => {
-        let targetUnitId: string;
-        let targetItemId: string;
-        let computedMtr = d.mtr;
-        let carriedRate: number | null = null;
-        let deltaNos = Math.max(1, d.nosCount || 1);
+      const resolveReturnWeights = (line: { grossKg: number; coreKg: number; netKg?: number }) => {
+        const netOnly = (line.netKg ?? 0) > 0 && line.grossKg === 0 && line.coreKg === 0;
+        const netKg = Number((netOnly ? line.netKg! : line.grossKg - line.coreKg).toFixed(3));
+        const grossKg = netOnly ? netKg : line.grossKg;
+        const coreKg = netOnly ? 0 : line.coreKg;
+        return { netKg, grossKg, coreKg };
+      };
 
-        if (d.stockUnitId) {
+      const unitLines =
+        d.items && d.items.length > 0
+          ? d.items
+          : d.stockUnitId
+            ? [
+                {
+                  stockUnitId: d.stockUnitId,
+                  grossKg: d.grossKg,
+                  coreKg: d.coreKg,
+                  netKg: d.netKg,
+                  mtr: d.mtr,
+                  nosCount: d.nosCount,
+                },
+              ]
+            : null;
+
+      if (unitLines) {
+        const seenIds = new Set<string>();
+        for (const line of unitLines) {
+          if (seenIds.has(line.stockUnitId)) {
+            return reply.status(400).send({ error: 'Duplicate roll selected in the same return batch.' });
+          }
+          seenIds.add(line.stockUnitId);
+          const { netKg } = resolveReturnWeights(line);
+          if (netKg <= 0) {
+            return reply.status(400).send({ error: 'Return weight must be greater than Core Kg' });
+          }
+        }
+      }
+
+      const itemRolls = !unitLines
+        ? d.rolls && d.rolls.length > 0
+          ? d.rolls.map((r) => ({
+              rollNo: r.rollNo?.trim().toUpperCase() || undefined,
+              netKg: Number(r.netKg.toFixed(3)),
+              grossKg: Number(r.netKg.toFixed(3)),
+              coreKg: 0,
+              mtr: Number((r.mtr ?? 0).toFixed(2)),
+              nosCount: 1,
+            }))
+          : (() => {
+              const { netKg, grossKg, coreKg } = resolveReturnWeights(d);
+              return [
+                {
+                  rollNo: d.rollNo?.trim().toUpperCase() || undefined,
+                  netKg,
+                  grossKg,
+                  coreKg,
+                  mtr: Number((d.mtr ?? 0).toFixed(2)),
+                  nosCount: Math.max(1, d.nosCount || 1),
+                },
+              ];
+            })()
+        : null;
+
+      if (itemRolls) {
+        for (const r of itemRolls) {
+          if (r.netKg <= 0) {
+            return reply.status(400).send({ error: 'Gross Kg must be greater than Core Kg' });
+          }
+        }
+        const customRollNos = itemRolls.map((r) => r.rollNo).filter((v): v is string => Boolean(v));
+        if (new Set(customRollNos).size !== customRollNos.length) {
+          return reply.status(400).send({ error: 'Duplicate Roll / Lot No entered in return batch.' });
+        }
+      }
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        const updatedUnits = [];
+        const createdLedgers = [];
+        let totalReturnedKg = 0;
+
+        if (unitLines) {
+          const sortedIds = [...unitLines.map((l) => l.stockUnitId)].sort();
           const lockedRows = await tx.$queryRaw<
             Array<{
               id: string;
@@ -536,73 +732,145 @@ export async function inventoryRoutes(app: FastifyInstance) {
               status: string;
             }>
           >`SELECT id, roll_no, item_id, initial_net_kg::text, remaining_net_kg::text, remaining_mtr::text, remaining_nos, rate_per_kg::text, status::text
-            FROM stock_units WHERE id = ${d.stockUnitId} FOR UPDATE`;
+            FROM stock_units
+            WHERE id IN (${Prisma.join(sortedIds)})
+            ORDER BY id ASC
+            FOR UPDATE`;
 
-          if (lockedRows.length === 0) {
-            return { errorStatus: 404, errorMsg: 'Original Roll / Lot not found' as string };
+          const rowMap = new Map(lockedRows.map((r) => [r.id, r]));
+          const itemIds = [...new Set(lockedRows.map((r) => r.item_id))];
+          const items = itemIds.length
+            ? await tx.item.findMany({ where: { id: { in: itemIds } } })
+            : [];
+          const itemMap = new Map(items.map((it) => [it.id, it]));
+
+          const validated = [];
+          for (const line of unitLines) {
+            const unit = rowMap.get(line.stockUnitId);
+            if (!unit) {
+              return { errorStatus: 404, errorMsg: 'Original Roll / Lot not found' as string };
+            }
+            if (unit.status === 'REJECTED') {
+              return {
+                errorStatus: 409,
+                errorMsg: `Roll ${unit.roll_no} is REJECTED and cannot accept returns`,
+              };
+            }
+
+            const { netKg, grossKg, coreKg } = resolveReturnWeights(line);
+            const initNet = Number(unit.initial_net_kg);
+            const remNet = Number(unit.remaining_net_kg);
+            const issuedNet = Math.max(0, Number((initNet - remNet).toFixed(3)));
+            if (netKg > issuedNet + 0.001) {
+              return {
+                errorStatus: 409,
+                errorMsg: `Return weight (${netKg} kg) exceeds issued weight (${issuedNet} kg) on roll ${unit.roll_no}.`,
+              };
+            }
+
+            const item = itemMap.get(unit.item_id);
+            const attrs = (item?.attributes ?? {}) as Record<string, unknown>;
+            const gmsPerMtr = Number(attrs.gmsPerMtr || 0);
+            let computedMtr = Number((line.mtr ?? 0).toFixed(2));
+            if (d.mtrMode === 'AUTO' && gmsPerMtr > 0) {
+              computedMtr = Number(((netKg * 1000) / gmsPerMtr).toFixed(2));
+            }
+
+            const newRemKg = Number((remNet + netKg).toFixed(3));
+            const newRemMtr = Number((Number(unit.remaining_mtr) + computedMtr).toFixed(2));
+            const prevNos = Number(unit.remaining_nos);
+            const nextNos =
+              unit.status === 'CONSUMED'
+                ? Math.max(1, line.nosCount || 1)
+                : Math.max(prevNos, line.nosCount || 1);
+            const deltaNos = Math.max(0, nextNos - prevNos);
+            const carriedRate = unit.rate_per_kg ? Number(unit.rate_per_kg) : null;
+
+            validated.push({
+              unit,
+              netKg,
+              grossKg,
+              coreKg,
+              computedMtr,
+              newRemKg,
+              newRemMtr,
+              nextNos,
+              deltaNos,
+              carriedRate,
+            });
           }
-          const unit = lockedRows[0];
-          if (unit.status === 'REJECTED') {
-            return { errorStatus: 409, errorMsg: `Roll ${unit.roll_no} is REJECTED and cannot accept returns` };
+
+          for (const v of validated) {
+            await tx.stockUnit.update({
+              where: { id: v.unit.id },
+              data: {
+                remainingNetKg: v.newRemKg,
+                remainingMtr: v.newRemMtr,
+                remainingNos: v.nextNos,
+                balanceRoll: true,
+                status: 'PARTIAL',
+              },
+            });
+
+            const updatedUnit = await tx.stockUnit.findUniqueOrThrow({
+              where: { id: v.unit.id },
+              include: {
+                item: { select: { id: true, skuCode: true, displayName: true } },
+              },
+            });
+
+            const itemTotalAgg = await tx.stockUnit.aggregate({
+              where: { itemId: v.unit.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+              _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
+            });
+
+            const ledger = await tx.stockLedger.create({
+              data: {
+                movementType: 'RETURN',
+                entryDate,
+                itemId: v.unit.item_id,
+                stockUnitId: v.unit.id,
+                vendorId: null,
+                departmentCode: d.departmentCode,
+                jobName: d.jobName,
+                usedIn: 'PRODUCTION_BALANCE_RETURN',
+                challanNo: d.jobName,
+                grossKg: v.grossKg,
+                coreKg: v.coreKg,
+                deltaNetKg: v.netKg,
+                closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? v.newRemKg),
+                deltaMtr: v.computedMtr,
+                closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? v.newRemMtr),
+                deltaNos: v.deltaNos,
+                closingNos: Number(itemTotalAgg._sum.remainingNos ?? v.nextNos),
+                balanceRoll: true,
+                ratePerKg: v.carriedRate,
+                remarks: d.remarks ?? null,
+                createdById: request.user.userId,
+              },
+            });
+
+            updatedUnits.push(updatedUnit);
+            createdLedgers.push(ledger);
+            totalReturnedKg += v.netKg;
           }
-
-          const initNet = Number(unit.initial_net_kg);
-          const remNet = Number(unit.remaining_net_kg);
-          const issuedNet = Math.max(0, Number((initNet - remNet).toFixed(3)));
-          if (netKg > issuedNet + 0.001) {
-            return {
-              errorStatus: 409,
-              errorMsg: `Return weight (${netKg} kg) exceeds issued weight (${issuedNet} kg) on roll ${unit.roll_no}.`,
-            };
-          }
-
-          const item = await tx.item.findUnique({ where: { id: unit.item_id } });
-          const attrs = (item?.attributes ?? {}) as Record<string, unknown>;
-          const gmsPerMtr = Number(attrs.gmsPerMtr || 0);
-          if (d.mtrMode === 'AUTO' && gmsPerMtr > 0) {
-            computedMtr = Number(((netKg * 1000) / gmsPerMtr).toFixed(2));
-          }
-
-          const newRemKg = Number((remNet + netKg).toFixed(3));
-          const newRemMtr = Number((Number(unit.remaining_mtr) + computedMtr).toFixed(2));
-          const prevNos = Number(unit.remaining_nos);
-          const nextNos =
-            unit.status === 'CONSUMED'
-              ? Math.max(1, d.nosCount || 1)
-              : Math.max(prevNos, d.nosCount || 1);
-          deltaNos = Math.max(0, nextNos - prevNos);
-          carriedRate = unit.rate_per_kg ? Number(unit.rate_per_kg) : null;
-
-          await tx.stockUnit.update({
-            where: { id: unit.id },
-            data: {
-              remainingNetKg: newRemKg,
-              remainingMtr: newRemMtr,
-              remainingNos: nextNos,
-              balanceRoll: true,
-              status: 'PARTIAL',
-            },
-          });
-
-          targetUnitId = unit.id;
-          targetItemId = unit.item_id;
-        } else {
+        } else if (itemRolls) {
           const item = await tx.item.findUnique({ where: { id: d.itemId! } });
           if (!item || !item.isActive) {
             return { errorStatus: 404, errorMsg: 'Item not found or inactive' as string };
           }
           const attrs = (item.attributes ?? {}) as Record<string, unknown>;
           const gmsPerMtr = Number(attrs.gmsPerMtr || 0);
-          if (d.mtrMode === 'AUTO' && gmsPerMtr > 0) {
-            computedMtr = Number(((netKg * 1000) / gmsPerMtr).toFixed(2));
-          }
 
-          const rollNo =
-            d.rollNo?.trim().toUpperCase() ||
-            `RET-${dateTag}-${Math.floor(1000 + Math.random() * 9000)}`;
-          const existingRoll = await tx.stockUnit.findUnique({ where: { rollNo } });
-          if (existingRoll) {
-            return { errorStatus: 409, errorMsg: `Roll / Lot No already exists: ${rollNo}` };
+          const customRollNos = itemRolls.map((r) => r.rollNo).filter((v): v is string => Boolean(v));
+          if (customRollNos.length > 0) {
+            const existingRoll = await tx.stockUnit.findFirst({
+              where: { rollNo: { in: customRollNos } },
+              select: { rollNo: true },
+            });
+            if (existingRoll) {
+              return { errorStatus: 409, errorMsg: `Roll / Lot No already exists: ${existingRoll.rollNo}` };
+            }
           }
 
           const latestRatedUnit = await tx.stockUnit.findFirst({
@@ -610,75 +878,105 @@ export async function inventoryRoutes(app: FastifyInstance) {
             orderBy: { inwardDate: 'desc' },
             select: { ratePerKg: true },
           });
-          carriedRate = latestRatedUnit?.ratePerKg ? Number(latestRatedUnit.ratePerKg) : null;
+          const carriedRate = latestRatedUnit?.ratePerKg ? Number(latestRatedUnit.ratePerKg) : null;
 
-          const createdUnit = await tx.stockUnit.create({
-            data: {
-              rollNo,
-              itemId: item.id,
-              vendorId: null,
-              companyName: `RETURN: ${d.departmentCode}`,
-              challanNo: d.jobName,
-              inwardDate: entryDate,
-              grossKg: d.grossKg,
-              coreKg: d.coreKg,
-              initialNetKg: netKg,
-              remainingNetKg: netKg,
-              initialMtr: computedMtr,
-              remainingMtr: computedMtr,
-              initialNos: deltaNos,
-              remainingNos: deltaNos,
-              mtrMode: d.mtrMode,
-              balanceRoll: true,
-              ratePerKg: carriedRate,
-              status: 'PARTIAL',
-              isOpening: false,
-            },
-          });
+          const usedAutoNos = new Set<string>(customRollNos);
+          const randBatchTag = Math.floor(1000 + Math.random() * 9000);
 
-          targetUnitId = createdUnit.id;
-          targetItemId = item.id;
+          for (let idx = 0; idx < itemRolls.length; idx += 1) {
+            const r = itemRolls[idx];
+            let rollNo = r.rollNo;
+            if (!rollNo) {
+              rollNo =
+                itemRolls.length > 1
+                  ? `RET-${dateTag}-${randBatchTag}-${idx + 1}`
+                  : `RET-${dateTag}-${randBatchTag}`;
+              while (usedAutoNos.has(rollNo)) {
+                rollNo = `RET-${dateTag}-${Math.floor(1000 + Math.random() * 9000)}-${idx + 1}`;
+              }
+              const dbCollision = await tx.stockUnit.findUnique({ where: { rollNo } });
+              if (dbCollision) {
+                rollNo = `RET-${dateTag}-${Math.floor(10000 + Math.random() * 89999)}-${idx + 1}`;
+              }
+              usedAutoNos.add(rollNo);
+            }
+
+            let computedMtr = r.mtr;
+            if (d.mtrMode === 'AUTO' && gmsPerMtr > 0) {
+              computedMtr = Number(((r.netKg * 1000) / gmsPerMtr).toFixed(2));
+            }
+
+            const createdUnit = await tx.stockUnit.create({
+              data: {
+                rollNo,
+                itemId: item.id,
+                vendorId: null,
+                companyName: `RETURN: ${d.departmentCode}`,
+                challanNo: d.jobName,
+                inwardDate: entryDate,
+                grossKg: r.grossKg,
+                coreKg: r.coreKg,
+                initialNetKg: r.netKg,
+                remainingNetKg: r.netKg,
+                initialMtr: computedMtr,
+                remainingMtr: computedMtr,
+                initialNos: r.nosCount,
+                remainingNos: r.nosCount,
+                mtrMode: d.mtrMode,
+                balanceRoll: true,
+                ratePerKg: carriedRate,
+                status: 'PARTIAL',
+                isOpening: false,
+              },
+              include: {
+                item: { select: { id: true, skuCode: true, displayName: true } },
+              },
+            });
+
+            const itemTotalAgg = await tx.stockUnit.aggregate({
+              where: { itemId: item.id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+              _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
+            });
+
+            const ledger = await tx.stockLedger.create({
+              data: {
+                movementType: 'RETURN',
+                entryDate,
+                itemId: item.id,
+                stockUnitId: createdUnit.id,
+                vendorId: null,
+                departmentCode: d.departmentCode,
+                jobName: d.jobName,
+                usedIn: 'PRODUCTION_BALANCE_RETURN',
+                challanNo: d.jobName,
+                grossKg: r.grossKg,
+                coreKg: r.coreKg,
+                deltaNetKg: r.netKg,
+                closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? r.netKg),
+                deltaMtr: computedMtr,
+                closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? computedMtr),
+                deltaNos: r.nosCount,
+                closingNos: Number(itemTotalAgg._sum.remainingNos ?? r.nosCount),
+                balanceRoll: true,
+                ratePerKg: carriedRate,
+                remarks: d.remarks ?? null,
+                createdById: request.user.userId,
+              },
+            });
+
+            updatedUnits.push(createdUnit);
+            createdLedgers.push(ledger);
+            totalReturnedKg += r.netKg;
+          }
         }
 
-        const updatedUnit = await tx.stockUnit.findUniqueOrThrow({
-          where: { id: targetUnitId },
-          include: {
-            item: { select: { id: true, skuCode: true, displayName: true } },
-          },
-        });
-
-        const itemTotalAgg = await tx.stockUnit.aggregate({
-          where: { itemId: targetItemId, status: { in: ['IN_STOCK', 'PARTIAL'] } },
-          _sum: { remainingNetKg: true, remainingMtr: true, remainingNos: true },
-        });
-
-        const ledger = await tx.stockLedger.create({
-          data: {
-            movementType: 'RETURN',
-            entryDate,
-            itemId: targetItemId,
-            stockUnitId: targetUnitId,
-            vendorId: null,
-            departmentCode: d.departmentCode,
-            jobName: d.jobName,
-            usedIn: 'PRODUCTION_BALANCE_RETURN',
-            challanNo: d.jobName,
-            grossKg: d.grossKg,
-            coreKg: d.coreKg,
-            deltaNetKg: netKg,
-            closingNetKg: Number(itemTotalAgg._sum.remainingNetKg ?? netKg),
-            deltaMtr: computedMtr,
-            closingMtr: Number(itemTotalAgg._sum.remainingMtr ?? computedMtr),
-            deltaNos,
-            closingNos: Number(itemTotalAgg._sum.remainingNos ?? deltaNos),
-            balanceRoll: true,
-            ratePerKg: carriedRate,
-            remarks: d.remarks ?? null,
-            createdById: request.user.userId,
-          },
-        });
-
-        return { updatedUnit, ledger };
+        return {
+          updatedUnit: updatedUnits[0],
+          updatedUnits,
+          ledger: createdLedgers[0],
+          ledgers: createdLedgers,
+          totalReturnedKg: Number(totalReturnedKg.toFixed(3)),
+        };
       });
 
       if ('errorStatus' in txResult) {
@@ -691,15 +989,22 @@ export async function inventoryRoutes(app: FastifyInstance) {
         entityType: 'STOCK_UNIT',
         entityId: txResult.updatedUnit.id,
         after: {
-          rollNo: txResult.updatedUnit.rollNo,
-          returnedKg: netKg,
+          count: txResult.updatedUnits.length,
+          rollNos: txResult.updatedUnits.map((u) => u.rollNo),
+          returnedKg: txResult.totalReturnedKg,
           remainingKg: Number(txResult.updatedUnit.remainingNetKg),
           dept: d.departmentCode,
           jobName: d.jobName,
         },
       });
 
-      return replyWithRateMask(reply, request.user, txResult);
+      return replyWithRateMask(reply, request.user, {
+        updatedUnit: txResult.updatedUnit,
+        updatedUnits: txResult.updatedUnits,
+        ledger: txResult.ledger,
+        ledgers: txResult.ledgers,
+        count: txResult.updatedUnits.length,
+      });
     }
   );
 

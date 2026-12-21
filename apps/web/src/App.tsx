@@ -18,6 +18,7 @@ import {
   Ticket,
   UserCircle,
   BarChart3,
+  Sparkles,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken, type SessionUser } from './lib/api';
 import { LoginView } from './components/LoginView';
@@ -29,6 +30,7 @@ import { InwardOutwardView } from './components/InwardOutwardView';
 import { StockReportsView } from './components/StockReportsView';
 import { ProductionView } from './components/ProductionView';
 import { PurchaseOrdersView } from './components/PurchaseOrdersView';
+import { CustomerOrdersView } from './components/CustomerOrdersView';
 import { CompanySettingsView } from './components/CompanySettingsView';
 import { BagsDispatchView } from './components/BagsDispatchView';
 import { TicketsView } from './components/TicketsView';
@@ -46,6 +48,7 @@ type ActiveTab =
   | 'production'
   | 'dispatch'
   | 'po'
+  | 'customerOrders'
   | 'tickets'
   | 'profile'
   | 'settings';
@@ -55,6 +58,10 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   masters: { title: 'Master Products Catalog', subtitle: 'Raw Materials, WIP & Finished Goods (KEY 1–21)' },
   parties: { title: 'Vendors, Customers & Liners', subtitle: 'Party Directory, Liner Specs & Vendor Rates' },
   po: { title: 'Purchase Orders (PO)', subtitle: 'Department PO Requisition, Admin OK/Amend, Purchase Release & GRN Sync' },
+  customerOrders: {
+    title: 'Customer Orders (AI PO)',
+    subtitle: 'AI PDF / Photo Customer PO Intake, New Customer Onboarding & Human Verification',
+  },
   inventory: { title: 'Inward / Outward & Roll Ledger', subtitle: 'GRN Receiving, Roll/Lot Dept Issue & Live Closing Stock' },
   reports: { title: 'Stock Reports (Daily / Monthly / Yearly)', subtitle: 'Opening Stock, Period Inward/Outward, Closing Balance & Excel Export' },
   production: { title: 'Looms, Lamination & Wastage', subtitle: 'Extrusion, PP/Film/Paper Lamination, Party KP Jobwork & Yield %' },
@@ -67,7 +74,7 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
 
 // Set to false after client demo to re-enable Production, Dispatch, Helpdesk & Admin
 const DEMO_ONLY_MASTERS_AND_PROCUREMENT = true;
-const DEMO_ENABLED_TABS = new Set<ActiveTab>(['dashboard', 'masters', 'parties', 'po', 'inventory', 'reports']);
+const DEMO_ENABLED_TABS = new Set<ActiveTab>(['dashboard', 'masters', 'parties', 'po', 'customerOrders', 'inventory', 'reports']);
 
 function isTabEnabledForDemo(tab: ActiveTab): boolean {
   return !DEMO_ONLY_MASTERS_AND_PROCUREMENT || DEMO_ENABLED_TABS.has(tab);
@@ -83,6 +90,14 @@ function isTabAllowed(tab: ActiveTab, user: SessionUser): boolean {
       return hasModuleAccess(user, 'MASTERS');
     case 'po':
       return hasModuleAccess(user, 'PROCUREMENT');
+    case 'customerOrders':
+      return (
+        hasPermission(user, 'CUSTOMER_PO_READ') &&
+        (hasModuleAccess(user, 'DISPATCH') ||
+          hasModuleAccess(user, 'PROCUREMENT') ||
+          hasModuleAccess(user, 'OVERVIEW') ||
+          hasModuleAccess(user, 'MASTERS'))
+      );
     case 'inventory':
       return hasModuleAccess(user, 'STORE');
     case 'reports':
@@ -108,6 +123,7 @@ function getLandingTab(user: SessionUser): ActiveTab {
     if (hasModuleAccess(user, 'OVERVIEW')) return 'dashboard';
     if (hasModuleAccess(user, 'MASTERS')) return 'masters';
     if (hasModuleAccess(user, 'PROCUREMENT')) return 'po';
+    if (hasModuleAccess(user, 'DISPATCH')) return 'customerOrders';
     if (hasModuleAccess(user, 'STORE')) return 'inventory';
     return 'masters';
   }
@@ -126,6 +142,7 @@ const TAB_PATHS: Record<ActiveTab, string> = {
   masters: '/master-products',
   parties: '/vendors-parties',
   po: '/purchase-orders',
+  customerOrders: '/customer-orders',
   inventory: '/inward-outward',
   reports: '/stock-reports',
   production: '/production',
@@ -145,6 +162,7 @@ const PATH_TO_TAB: Record<string, ActiveTab> = Object.entries(TAB_PATHS).reduce(
     '/masters': 'masters',
     '/parties': 'parties',
     '/po': 'po',
+    '/orders': 'customerOrders',
     '/inventory': 'inventory',
     '/reports': 'reports',
   } as Record<string, ActiveTab>
@@ -305,6 +323,12 @@ export function App() {
   const canSeeOverview = hasModuleAccess(user, 'OVERVIEW');
   const canSeeMasters = hasModuleAccess(user, 'MASTERS');
   const canSeeProcurement = hasModuleAccess(user, 'PROCUREMENT');
+  const canSeeCustomerOrders =
+    hasPermission(user, 'CUSTOMER_PO_READ') &&
+    (hasModuleAccess(user, 'DISPATCH') ||
+      hasModuleAccess(user, 'PROCUREMENT') ||
+      hasModuleAccess(user, 'OVERVIEW') ||
+      hasModuleAccess(user, 'MASTERS'));
   const canSeeStore = hasModuleAccess(user, 'STORE');
   const canSeeReports =
     hasPermission(user, 'INVENTORY_READ') &&
@@ -467,21 +491,30 @@ export function App() {
           </div>
         )}
 
-        {/* 2. Procurement (Buying / Purchase Orders BEFORE Store GRN) */}
-        {canSeeProcurement && (
+        {/* 2. Procurement & Customer Sales PO */}
+        {(canSeeProcurement || canSeeCustomerOrders) && (
           <div className="space-y-1">
             {(!sidebarCollapsed || isMobile) && (
               <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                2. Procurement
+                2. Procurement &amp; Sales PO
               </div>
             )}
-            {renderSidebarItem(isMobile, {
-              id: 'po',
-              label: 'Purchase Orders',
-              icon: FileText,
-              activeBgCls: 'bg-sky-600',
-              liveBadge: { text: 'LIVE', cls: 'bg-sky-500/20 text-sky-300' },
-            })}
+            {canSeeProcurement &&
+              renderSidebarItem(isMobile, {
+                id: 'po',
+                label: 'Purchase Orders',
+                icon: FileText,
+                activeBgCls: 'bg-sky-600',
+                liveBadge: { text: 'LIVE', cls: 'bg-sky-500/20 text-sky-300' },
+              })}
+            {canSeeCustomerOrders &&
+              renderSidebarItem(isMobile, {
+                id: 'customerOrders',
+                label: 'Customer Orders (AI PO)',
+                icon: Sparkles,
+                activeBgCls: 'bg-indigo-600',
+                liveBadge: { text: 'AI PO', cls: 'bg-indigo-500/25 text-indigo-300' },
+              })}
           </div>
         )}
 
@@ -724,6 +757,9 @@ export function App() {
                 user={user}
                 onOpenCompanySettings={canOpenSettings ? () => navigateTo('settings') : undefined}
               />
+            )}
+            {activeTab === 'customerOrders' && canSeeCustomerOrders && isTabAllowed('customerOrders', user) && (
+              <CustomerOrdersView user={user} />
             )}
             {activeTab === 'inventory' && canSeeStore && isTabAllowed('inventory', user) && <InwardOutwardView user={user} />}
             {activeTab === 'reports' && canSeeReports && isTabAllowed('reports', user) && <StockReportsView user={user} />}

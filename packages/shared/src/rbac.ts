@@ -92,6 +92,9 @@ export type Permission =
   | 'BAG_READ'
   | 'BAG_CONVERT'
   | 'DISPATCH_CREATE'
+  | 'CUSTOMER_PO_READ'
+  | 'CUSTOMER_PO_CREATE'
+  | 'CUSTOMER_PO_VERIFY'
   | 'COMPANY_SETTINGS_EDIT';
 
 const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
@@ -126,6 +129,9 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'BAG_READ',
     'BAG_CONVERT',
     'DISPATCH_CREATE',
+    'CUSTOMER_PO_READ',
+    'CUSTOMER_PO_CREATE',
+    'CUSTOMER_PO_VERIFY',
     'COMPANY_SETTINGS_EDIT',
   ],
   TIER_2: [
@@ -152,6 +158,9 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'BAG_READ',
     'BAG_CONVERT',
     'DISPATCH_CREATE',
+    'CUSTOMER_PO_READ',
+    'CUSTOMER_PO_CREATE',
+    'CUSTOMER_PO_VERIFY',
   ],
   TIER_3: [
     'MASTER_READ',
@@ -167,6 +176,8 @@ const TIER_PERMISSIONS: Record<RoleTier, Permission[]> = {
     'BAG_READ',
     'BAG_CONVERT',
     'DISPATCH_CREATE',
+    'CUSTOMER_PO_READ',
+    'CUSTOMER_PO_CREATE',
   ],
 };
 
@@ -291,6 +302,14 @@ const RATE_KEYS = new Set([
   'grandTotal',
   'ratePerPc',
   'totalAmount',
+  'unitRate',
+  'lastRate',
+  'inputCostUsd',
+  'outputCostUsd',
+  'estimatedCostUsd',
+  'estimatedCostInr',
+  'costUsd',
+  'costInr',
 ]);
 
 /**

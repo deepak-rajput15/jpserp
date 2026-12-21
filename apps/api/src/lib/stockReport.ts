@@ -197,6 +197,11 @@ export async function generateStockReport(params: {
   allowRates: boolean;
 }) {
   const { period, categoryCode, group, q, scope = 'ALL', allowRates } = params;
+  const GROUP_ALIASES: Record<string, string> = {
+    RAW_MATERIAL: 'RM',
+    FINISHED_GOODS: 'FG',
+  };
+  const normalizedGroup = group && group !== 'ALL' ? (GROUP_ALIASES[group] || group) : group;
   const { startDate, endDate } = period;
   const searchLower = q?.trim().toLowerCase() || '';
 
@@ -410,7 +415,7 @@ export async function generateStockReport(params: {
     })
     .filter((row) => {
       if (categoryCode && categoryCode !== 'ALL' && row.categoryCode !== categoryCode) return false;
-      if (group && group !== 'ALL' && row.categoryGroup !== group) return false;
+      if (normalizedGroup && normalizedGroup !== 'ALL' && row.categoryGroup !== normalizedGroup) return false;
       if (
         searchLower &&
         !row.displayName.toLowerCase().includes(searchLower) &&

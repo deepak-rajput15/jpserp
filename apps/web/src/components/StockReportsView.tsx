@@ -655,24 +655,33 @@ export function StockReportsView({ user }: { user: SessionUser }) {
               }}
             >
               <option value="ALL">All Groups</option>
-              <option value="RAW_MATERIAL">Raw Material (KEY 1–8)</option>
+              <option value="RM">Raw Material (KEY 1–8)</option>
               <option value="WIP">WIP &amp; Fabrics (KEY 9, 13–17)</option>
-              <option value="FINISHED_GOODS">FG &amp; Waste (KEY 10–12, 18–21)</option>
+              <option value="FG">FG &amp; Waste (KEY 10–12, 18–21)</option>
             </ErpSelect>
 
-            <ErpSelect
-              uiSize="sm"
-              value={categoryCode}
-              onChange={(e) => setCategoryCode(e.target.value)}
-              wrapperClassName="max-w-[185px]"
-            >
-              <option value="ALL">All 21 KEY Categories</option>
-              {KEY_CATEGORIES.filter((c) => group === 'ALL' || c.group === group).map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.name}
-                </option>
-              ))}
-            </ErpSelect>
+            {(() => {
+              const groupCategories = KEY_CATEGORIES.filter((c) => group === 'ALL' || c.group === group);
+              return (
+                <ErpSelect
+                  uiSize="sm"
+                  value={categoryCode}
+                  onChange={(e) => setCategoryCode(e.target.value)}
+                  wrapperClassName="max-w-[195px]"
+                >
+                  <option value="ALL">
+                    {group === 'ALL'
+                      ? 'All 21 KEY Categories'
+                      : `All ${groupCategories.length} Categories`}
+                  </option>
+                  {groupCategories.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name}
+                    </option>
+                  ))}
+                </ErpSelect>
+              );
+            })()}
 
             <ErpSelect
               uiSize="sm"

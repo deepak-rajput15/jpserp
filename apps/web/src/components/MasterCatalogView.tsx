@@ -50,6 +50,8 @@ import {
   erpControlClass,
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { calcFilmRollMtr, PlasticFilmRollsEditor, type FilmRollDraft } from './erp/PlasticFilmRollsEditor';
+import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
 
 interface MasterItem {
   id: string;
@@ -68,7 +70,20 @@ interface MasterItem {
     nosRolls: number;
     lockedAt: string | null;
   } | null;
+  stockUnits?: Array<{
+    id: string;
+    rollNo: string;
+    initialNetKg: string;
+    remainingNetKg: string;
+    initialMtr: string;
+    remainingMtr: string;
+    initialNos: number;
+    remainingNos: number;
+    status: string;
+  }>;
 }
+
+const HIDDEN_FILM_LIST_ATTRS = new Set(['gsm', 'sizeMm', 'filmType']);
 
 const GROUP_THEME: Record<string, { label: string; badgeCls: string; stripCls: string }> = {
   RM: {
@@ -162,6 +177,7 @@ export function MasterCatalogView({
   const [coreKg, setCoreKg] = useState('0');
   const [mtr, setMtr] = useState('0');
   const [nosRolls, setNosRolls] = useState('0');
+  const [filmOpeningRolls, setFilmOpeningRolls] = useState<FilmRollDraft[]>([]);
   const [vendors, setVendors] = useState<
     Array<{
       id: string;
@@ -368,35 +384,49 @@ export function MasterCatalogView({
     }
   }
 
-  function handleSpecAttrChange(key: string, val: string) {
-    setAttrs((prev) => {
-      const next: Record<string, string> = { ...prev, [key]: val };
-      if (modalCategoryDef.code === 'PLASTIC_FILM') {
-        if (key === 'micron' || key === 'density') {
-          const computedGsm = calcPlasticFilmGsm(Number(next.micron), Number(next.density));
-          if (computedGsm !== null) {
-            next.gsm = String(computedGsm);
-            const computedGpm = calcPlasticFilmGmsPerMtr(computedGsm, Number(next.sizeMm));
-            next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
-          } else if (calcPlasticFilmGsm(Number(prev.micron), Number(prev.density)) !== null) {
-            next.gsm = '';
-            next.gmsPerMtr = '';
-          }
-        } else if (key === 'sizeMm') {
-          const gsmFromDensity = calcPlasticFilmGsm(Number(next.micron), Number(next.density));
-          const activeGsm = Number(next.gsm) > 0 ? Number(next.gsm) : (gsmFromDensity ?? 0);
-          if (activeGsm > 0 && !(Number(next.gsm) > 0)) {
-            next.gsm = String(activeGsm);
-          }
-          const computedGpm = calcPlasticFilmGmsPerMtr(activeGsm, Number(val));
-          next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
-        } else if (key === 'gsm') {
-          const computedGpm = calcPlasticFilmGmsPerMtr(Number(val), Number(next.sizeMm));
-          next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
-        }
+  function computeNextFilmAttrs(prev: Record<string, string>, key: string, val: string): Record<string, string> {
+    const next: Record<string, string> = { ...prev, [key]: val };
+    if (key === 'micron' || key === 'density') {
+      const computedGsm = calcPlasticFilmGsm(Number(next.micron), Number(next.density));
+      if (computedGsm !== null) {
+        next.gsm = String(computedGsm);
+        const computedGpm = calcPlasticFilmGmsPerMtr(computedGsm, Number(next.sizeMm));
+        next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
+      } else if (calcPlasticFilmGsm(Number(prev.micron), Number(prev.density)) !== null) {
+        next.gsm = '';
+        next.gmsPerMtr = '';
       }
-      return next;
-    });
+    } else if (key === 'sizeMm') {
+      const gsmFromDensity = calcPlasticFilmGsm(Number(next.micron), Number(next.density));
+      const activeGsm = Number(next.gsm) > 0 ? Number(next.gsm) : (gsmFromDensity ?? 0);
+      if (activeGsm > 0 && !(Number(next.gsm) > 0)) {
+        next.gsm = String(activeGsm);
+      }
+      const computedGpm = calcPlasticFilmGmsPerMtr(activeGsm, Number(val));
+      next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
+    } else if (key === 'gsm') {
+      const computedGpm = calcPlasticFilmGmsPerMtr(Number(val), Number(next.sizeMm));
+      next.gmsPerMtr = computedGpm !== null ? String(computedGpm) : '';
+    }
+    return next;
+  }
+
+  function handleSpecAttrChange(key: string, val: string) {
+    if (modalCategoryDef.code === 'PLASTIC_FILM') {
+      const nextAttrs = computeNextFilmAttrs(attrs, key, val);
+      setAttrs(nextAttrs);
+      const nextGmsPerMtr = Number(nextAttrs.gmsPerMtr) || 0;
+      if (nextGmsPerMtr > 0 && filmOpeningRolls.length > 0) {
+        setFilmOpeningRolls((prevRolls) =>
+          prevRolls.map((r) => ({
+            ...r,
+            mtr: Number(r.netKg) > 0 ? calcFilmRollMtr(Number(r.netKg), nextGmsPerMtr) : r.mtr,
+          }))
+        );
+      }
+    } else {
+      setAttrs((prev) => ({ ...prev, [key]: val }));
+    }
     if (key === 'drumWtKg' && Number(nosRolls) > 0 && Number(val) > 0) {
       setGrossKg(String(Number((Number(val) * Number(nosRolls)).toFixed(3))));
     }
@@ -427,6 +457,7 @@ export function MasterCatalogView({
     setCoreKg('0');
     setMtr('0');
     setNosRolls('0');
+    setFilmOpeningRolls([]);
     setShowCreate(true);
   }
 
@@ -454,10 +485,20 @@ export function MasterCatalogView({
     setCoreKg(it.openingStock ? String(Number(it.openingStock.coreKg)) : '0');
     setMtr(it.openingStock ? String(Number(it.openingStock.mtr)) : '0');
     setNosRolls(it.openingStock ? String(it.openingStock.nosRolls) : '0');
+    setFilmOpeningRolls([]);
     setShowCreate(true);
   }
 
-  const netPreview = Math.max(0, Number(((Number(grossKg) || 0) - (Number(coreKg) || 0)).toFixed(3)));
+  const isPlasticFilmModal = modalCategoryDef.code === 'PLASTIC_FILM';
+  const filmOpeningTotalNet = Number(
+    filmOpeningRolls.reduce((s, r) => s + (Number(r.netKg) || 0), 0).toFixed(3)
+  );
+  const filmOpeningTotalMtr = Number(
+    filmOpeningRolls.reduce((s, r) => s + (Number(r.mtr) || 0), 0).toFixed(2)
+  );
+  const netPreview = isPlasticFilmModal
+    ? filmOpeningTotalNet
+    : Math.max(0, Number(((Number(grossKg) || 0) - (Number(coreKg) || 0)).toFixed(3)));
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -489,6 +530,15 @@ export function MasterCatalogView({
       const g = Number(grossKg) || 0;
       const c = Number(coreKg) || 0;
       const net = Math.max(0, Number((g - c).toFixed(3)));
+      if (!editingItem && isPlasticFilmModal) {
+        const invalidRollIdx = filmOpeningRolls.findIndex((r) => !(Number(r.netKg) > 0));
+        if (invalidRollIdx !== -1) {
+          setModalError(`Roll #${invalidRollIdx + 1}: Please enter Net Weight (> 0 kg) or remove the row.`);
+          setSubmitting(false);
+          return;
+        }
+      }
+      const hasFilmRolls = !editingItem && isPlasticFilmModal && filmOpeningRolls.length > 0;
       const finalSku = useDefineBuilder ? buildDefineSku(defineInput) : skuCode.trim() || undefined;
       const effBaseUom =
         targetDef.code === 'INK' && attrs.outputUnit ? attrs.outputUnit : targetDef.baseUom;
@@ -517,8 +567,25 @@ export function MasterCatalogView({
             baseUom: effBaseUom,
             secondaryUom: targetDef.secondaryUom,
             attributes: parsedAttrs,
-            openingStock:
-              g > 0 || Number(mtr) > 0 || Number(nosRolls) > 0
+            openingStock: hasFilmRolls
+              ? {
+                  grossKg: filmOpeningTotalNet,
+                  coreKg: 0,
+                  netKg: filmOpeningTotalNet,
+                  mtr: filmOpeningTotalMtr,
+                  nosRolls: filmOpeningRolls.length,
+                  vendorId: itemVendorId || null,
+                  challanNo: invoiceNo.trim(),
+                  inwardDate: invoiceDate || undefined,
+                  ratePerKg:
+                    user.effectiveCanViewRates && attrs.presentPrice ? Number(attrs.presentPrice) : undefined,
+                  rolls: filmOpeningRolls.map((r) => ({
+                    rollNo: r.rollNo.trim(),
+                    netKg: Number(r.netKg),
+                    mtr: Number(r.mtr) || 0,
+                  })),
+                }
+              : g > 0 || Number(mtr) > 0 || Number(nosRolls) > 0
                 ? {
                   grossKg: g,
                   coreKg: c,
@@ -553,6 +620,7 @@ export function MasterCatalogView({
       setCoreKg('0');
       setMtr('0');
       setNosRolls('0');
+      setFilmOpeningRolls([]);
       await loadItems();
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Save failed');
@@ -806,6 +874,7 @@ export function MasterCatalogView({
                       const nextCode = e.target.value;
                       setCreateCatCode(nextCode);
                       setAttrs(nextCode === 'INK' ? { hsnCode: '3215.1990', outputUnit: 'KG', drumWtKg: '20' } : {});
+                      setFilmOpeningRolls([]);
                     }}
                   >
                     {KEY_CATEGORIES.map((c) => (
@@ -1158,7 +1227,9 @@ export function MasterCatalogView({
                 subtitle={
                   modalCategoryDef.code === 'INK'
                     ? 'Enter invoice details & drums (e.g. 20 Kg × 8 Drums = 160 Kg)'
-                    : 'Leave at 0 if onboarding SKU master only — otherwise auto-initializes a Store rack lot'
+                    : isPlasticFilmModal
+                      ? 'Enter Net Weight per roll — Length auto-calculates from Gms/Mtr (leave 0 for SKU only)'
+                      : 'Leave at 0 if onboarding SKU master only — otherwise auto-initializes a Store rack lot'
                 }
                 rightSlot={
                   <div className="flex flex-wrap items-center gap-2">
@@ -1198,33 +1269,44 @@ export function MasterCatalogView({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <ErpField label={modalCategoryDef.code === 'INK' ? 'No. of Drums' : 'Rolls / Nos'}>
-                      <ErpInput
-                        type="number"
-                        icon={<Boxes className="w-3.5 h-3.5" />}
-                        unit={modalCategoryDef.code === 'INK' ? 'Drums' : 'Nos'}
-                        value={nosRolls}
-                        className="!bg-white font-mono"
-                        onChange={(e) => {
-                          const cnt = e.target.value;
-                          setNosRolls(cnt);
-                          if (modalCategoryDef.code === 'INK' && Number(attrs.drumWtKg) > 0 && Number(cnt) > 0) {
-                            setGrossKg(String(Number((Number(attrs.drumWtKg) * Number(cnt)).toFixed(3))));
-                          }
-                        }}
-                      />
-                    </ErpField>
-                    <ErpField label={modalCategoryDef.code === 'INK' ? 'Qty / Gross Wt' : 'Gross Kg'}>
-                      <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={grossKg} onChange={(e) => setGrossKg(e.target.value)} className="!bg-white font-mono" />
-                    </ErpField>
-                    <ErpField label="Core / Tare Kg">
-                      <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={coreKg} onChange={(e) => setCoreKg(e.target.value)} className="!bg-white font-mono" />
-                    </ErpField>
-                    <ErpField label="Length">
-                      <ErpInput type="number" step="0.01" icon={<Ruler className="w-3.5 h-3.5" />} unit="Mtr" value={mtr} onChange={(e) => setMtr(e.target.value)} className="!bg-white font-mono" />
-                    </ErpField>
-                  </div>
+                  {isPlasticFilmModal ? (
+                    <PlasticFilmRollsEditor
+                      rolls={filmOpeningRolls}
+                      onChange={setFilmOpeningRolls}
+                      minRolls={0}
+                      gmsPerMtr={Number(attrs.gmsPerMtr) || 0}
+                      autoCalcMtr={Number(attrs.gmsPerMtr) > 0}
+                      rollNoPrefix="OP"
+                    />
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <ErpField label={modalCategoryDef.code === 'INK' ? 'No. of Drums' : 'Rolls / Nos'}>
+                        <ErpInput
+                          type="number"
+                          icon={<Boxes className="w-3.5 h-3.5" />}
+                          unit={modalCategoryDef.code === 'INK' ? 'Drums' : 'Nos'}
+                          value={nosRolls}
+                          className="!bg-white font-mono"
+                          onChange={(e) => {
+                            const cnt = e.target.value;
+                            setNosRolls(cnt);
+                            if (modalCategoryDef.code === 'INK' && Number(attrs.drumWtKg) > 0 && Number(cnt) > 0) {
+                              setGrossKg(String(Number((Number(attrs.drumWtKg) * Number(cnt)).toFixed(3))));
+                            }
+                          }}
+                        />
+                      </ErpField>
+                      <ErpField label={modalCategoryDef.code === 'INK' ? 'Qty / Gross Wt' : 'Gross Kg'}>
+                        <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={grossKg} onChange={(e) => setGrossKg(e.target.value)} className="!bg-white font-mono" />
+                      </ErpField>
+                      <ErpField label="Core / Tare Kg">
+                        <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={coreKg} onChange={(e) => setCoreKg(e.target.value)} className="!bg-white font-mono" />
+                      </ErpField>
+                      <ErpField label="Length">
+                        <ErpInput type="number" step="0.01" icon={<Ruler className="w-3.5 h-3.5" />} unit="Mtr" value={mtr} onChange={(e) => setMtr(e.target.value)} className="!bg-white font-mono" />
+                      </ErpField>
+                    </div>
+                  )}
                 </div>
               </ErpFormSection>
             ) : (
@@ -1245,11 +1327,15 @@ export function MasterCatalogView({
                   )
                 }
               >
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                <div className={`grid grid-cols-2 ${isPlasticFilmModal ? 'sm:grid-cols-3' : 'sm:grid-cols-5'} gap-2.5 text-xs`}>
                   {[
                     { label: 'Rolls / Nos', val: editingItem.openingStock ? String(editingItem.openingStock.nosRolls) : '0' },
-                    { label: 'Gross Kg', val: editingItem.openingStock ? `${Number(editingItem.openingStock.grossKg).toLocaleString()} Kg` : '0 Kg' },
-                    { label: 'Core / Tare', val: editingItem.openingStock ? `${Number(editingItem.openingStock.coreKg).toLocaleString()} Kg` : '0 Kg' },
+                    ...(!isPlasticFilmModal
+                      ? [
+                          { label: 'Gross Kg', val: editingItem.openingStock ? `${Number(editingItem.openingStock.grossKg).toLocaleString()} Kg` : '0 Kg' },
+                          { label: 'Core / Tare', val: editingItem.openingStock ? `${Number(editingItem.openingStock.coreKg).toLocaleString()} Kg` : '0 Kg' },
+                        ]
+                      : []),
                     { label: 'Net Stock', val: editingItem.openingStock ? `${Number(editingItem.openingStock.netKg).toLocaleString()} ${editingItem.baseUom}` : `0 ${editingItem.baseUom}`, highlight: true },
                     { label: 'Length', val: editingItem.openingStock ? `${Number(editingItem.openingStock.mtr).toLocaleString()} Mtr` : '0 Mtr' },
                   ].map((stat) => (
@@ -1265,6 +1351,34 @@ export function MasterCatalogView({
                     </div>
                   ))}
                 </div>
+                {editingItem.stockUnits && editingItem.stockUnits.length > 0 && (
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 space-y-1.5">
+                    <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                      Active Store Rolls ({editingItem.stockUnits.length})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                      {editingItem.stockUnits.map((u, rIdx) => (
+                        <div
+                          key={u.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono font-bold text-[10px]">
+                              R{rIdx + 1}
+                            </span>
+                            <span className="font-mono font-semibold text-slate-800 truncate">{u.rollNo}</span>
+                          </div>
+                          <div className="font-mono text-right shrink-0">
+                            <span className="font-bold text-emerald-700">{Number(u.remainingNetKg).toLocaleString()} kg</span>
+                            {Number(u.remainingMtr) > 0 && (
+                              <span className="text-indigo-700 ml-1.5">• {Number(u.remainingMtr).toLocaleString()} m</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </ErpFormSection>
             )}
           </ErpFormModal>
@@ -1298,36 +1412,53 @@ export function MasterCatalogView({
         <table className="w-full text-left border-collapse text-xs sm:text-sm">
           <thead className={ERP_STICKY_THEAD_CLS}>
             <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-              <th className="py-2.5 px-3 font-semibold">SKU Code</th>
+              <th className="py-2.5 px-3 font-semibold w-14">S/N</th>
               <th className="py-2.5 px-3 font-semibold">Specification / Name</th>
               <th className="py-2.5 px-3 font-semibold">Alias / Coded Name</th>
-              <th className="py-2.5 px-3 font-semibold">Category</th>
               <th className="py-2.5 px-3 font-semibold text-right">Opening Net Kg</th>
-              <th className="py-2.5 px-3 font-semibold text-right">Mtr / Nos</th>
+              <th className="py-2.5 px-3 font-semibold text-right">Rolls / Mtr</th>
               {(canEdit || canLock || canDelete) && <th className="py-2.5 px-3 font-semibold text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
-              <tr><td colSpan={7} className="py-8 text-center text-slate-400">Loading items...</td></tr>
+              <tr><td colSpan={6} className="py-8 text-center text-slate-400">Loading items...</td></tr>
             ) : itemsPagination.pagedItems.length === 0 ? (
-              <tr><td colSpan={7} className="py-8 text-center text-slate-400">No items in this category yet.</td></tr>
+              <tr><td colSpan={6} className="py-8 text-center text-slate-400">No items in this category yet.</td></tr>
             ) : (
-              itemsPagination.pagedItems.map((it) => (
+              itemsPagination.pagedItems.map((it, rowIdx) => {
+                const unitCount = it.stockUnits?.length ?? 0;
+                const rollNosCount = unitCount > 0 ? unitCount : it.openingStock?.nosRolls ?? 0;
+                const totalMtr = it.openingStock ? Number(it.openingStock.mtr) : 0;
+                const rollLabel = it.category.code === 'PLASTIC_FILM' ? 'Roll' : it.secondaryUom || 'Nos';
+                const visibleAttrs = Object.entries(it.attributes || {}).filter(
+                  ([k, v]) =>
+                    v !== null &&
+                    v !== '' &&
+                    !(it.category.code === 'PLASTIC_FILM' && HIDDEN_FILM_LIST_ATTRS.has(k))
+                );
+                const rollTooltipPrimary =
+                  rollNosCount > 0
+                    ? `${rollNosCount} ${rollLabel}${rollLabel === 'Roll' && rollNosCount > 1 ? 's' : ''}`
+                    : undefined;
+                const rollTooltipSecondary = totalMtr > 0 ? `${totalMtr.toLocaleString()} m` : undefined;
+
+                return (
                 <tr key={it.id} className="hover:bg-slate-50">
-                  <td className="py-2.5 px-3 font-mono text-xs text-indigo-700">{it.skuCode}</td>
+                  <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                    {itemsPagination.startIndex + rowIdx + 1}
+                  </td>
                   <td className="py-2.5 px-3">
                     <div className="font-medium text-slate-900">{it.displayName}</div>
-                    <div className="flex flex-wrap gap-1 mt-0.5">
-                      {Object.entries(it.attributes || {})
-                        .filter(([, v]) => v !== null && v !== '')
-                        .slice(0, 6)
-                        .map(([k, v]) => (
+                    {visibleAttrs.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-0.5">
+                        {visibleAttrs.slice(0, 6).map(([k, v]) => (
                           <span key={k} className="px-1.5 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600">
                             {k}: {String(v)}
                           </span>
                         ))}
-                    </div>
+                      </div>
+                    )}
                   </td>
                   <td className="py-2.5 px-3">
                     {it.aliases && it.aliases.length > 0 ? (
@@ -1345,18 +1476,18 @@ export function MasterCatalogView({
                       <span className="text-xs text-slate-400">—</span>
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-xs text-slate-600">{it.category.name}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                    {it.openingStock ? Number(it.openingStock.netKg).toLocaleString() : '—'}
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                    {it.openingStock ? `${Number(it.openingStock.netKg).toLocaleString()} kg` : '—'}
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs text-slate-600">
-                    {it.openingStock
-                      ? Number(it.openingStock.mtr) > 0
-                        ? `${Number(it.openingStock.mtr).toLocaleString()} m`
-                        : it.openingStock.nosRolls > 0
-                          ? `${it.openingStock.nosRolls} nos`
-                          : '—'
-                      : '—'}
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs">
+                    <RollsDetailsTooltip
+                      rolls={it.stockUnits}
+                      primaryText={rollTooltipPrimary}
+                      secondaryText={rollTooltipSecondary}
+                      totalKg={Number(it.openingStock?.netKg ?? 0)}
+                      totalMtr={totalMtr}
+                      rowIdx={rowIdx}
+                    />
                   </td>
                   {(canEdit || canLock || canDelete) && (
                     <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
@@ -1393,7 +1524,8 @@ export function MasterCatalogView({
                     </td>
                   )}
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
