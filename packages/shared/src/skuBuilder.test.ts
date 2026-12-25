@@ -27,6 +27,13 @@ import {
   inferUomPcsMultiplier,
   suggestPartyCode,
 } from './customerPo.js';
+import {
+  computeVendorInvoiceMathAudit,
+  distributeWeightAcrossUnits,
+  normalizeVendorItemKey,
+  parseVendorPackagingSpec,
+  resolveSplitUnitWeights,
+} from './vendorInward.js';
 
 describe('DEFINE SKU Builder', () => {
   it('builds BF-PWL-TSS accurately', () => {
@@ -215,5 +222,84 @@ describe('Customer PO Intake Helpers & Verification Guards', () => {
     assert.equal(cost.outputCostUsd, 0.005);
     assert.equal(cost.totalCostUsd, 0.0056);
     assert.equal(cost.totalCostInr, 0.4816);
+  });
+});
+
+describe('Module 8 AI Vendor Inward Helpers', () => {
+  it('parses drum/bucket/roll packaging strings accurately against billed weight', () => {
+    // Jagriti Solvent: "10 X 210.0" -> 10 drums of 210 kg
+    const p1 = parseVendorPackagingSpec('10 X 210.0', 2100);
+    assert.equal(p1.unitCount, 10);
+    assert.equal(p1.packSizeKg, 210);
+    assert.equal(p1.totalKg, 2100);
+
+    // Revex Ink: "20 X 8" -> 8 buckets of 20 kg = 160 kg; "20 X 1" -> 1 bucket of 20 kg
+    const p2 = parseVendorPackagingSpec('20 X 8', 160);
+    assert.equal(p2.unitCount, 8);
+    assert.equal(p2.packSizeKg, 20);
+    assert.equal(p2.totalKg, 160);
+
+    const p2b = parseVendorPackagingSpec('20 X 1', 20);
+    assert.equal(p2b.unitCount, 1);
+    assert.equal(p2b.packSizeKg, 20);
+    assert.equal(p2b.totalKg, 20);
+
+    // Sneha Unlam Fabric: "9 R/B/P" -> 9 rolls for 1864.40 kg
+    const p3 = parseVendorPackagingSpec('9 R/B/P', 1864.4);
+    assert.equal(p3.unitCount, 9);
+    assert.equal(p3.packSizeKg, 207.16);
+    assert.equal(p3.totalKg, 1864.4);
+  });
+
+  it('canonicalizes vendor item aliases and audits invoice taxable/GST/freight totals', () => {
+    assert.equal(
+      normalizeVendorItemKey('LAMITOP ARSR WHITE 110 PR-2B / PR-19'),
+      'LAMITOP ARSR WHITE 110 PR 2B PR 19'
+    );
+
+    const okAudit = computeVendorInvoiceMathAudit(
+      [
+        { sNo: 1, include: true, netKg: 2100, ratePerKg: 76.5, gstRate: 18 },
+        { sNo: 2, include: false, netKg: 100, ratePerKg: 50, gstRate: 18 }, // excluded
+      ],
+      { freightAmount: 0, extractedGrandTotal: 189567 }
+    );
+    assert.equal(okAudit.computedTaxable, 160650);
+    assert.equal(okAudit.computedGst, 28917);
+    assert.equal(okAudit.computedGrandTotal, 189567);
+    assert.equal(okAudit.hasMismatch, false);
+
+    const mismatchAudit = computeVendorInvoiceMathAudit(
+      [{ sNo: 1, include: true, netKg: 100, ratePerKg: 200, gstRate: 18 }],
+      { freightAmount: 1000, extractedGrandTotal: 30000 }
+    );
+    assert.equal(mismatchAudit.computedGrandTotal, 24780);
+    assert.equal(mismatchAudit.hasMismatch, true);
+    assert.equal(mismatchAudit.warnings.length > 0, true);
+  });
+
+  it('distributes drum/roll weights cleanly and resolves Gross/Core vs Net-only split units', () => {
+    // 10 drums of 210 kg each -> [210 x 10]
+    const w10 = distributeWeightAcrossUnits(2100, 10, 210);
+    assert.equal(w10.length, 10);
+    assert.equal(w10[0], 210);
+    assert.equal(w10.reduce((a, b) => a + b, 0), 2100);
+
+    // Uneven total 100 kg split across 3 bags -> 33.333, 33.333, 33.334 = exact 100 kg
+    const w3 = distributeWeightAcrossUnits(100, 3);
+    assert.deepEqual(w3, [33.333, 33.333, 33.334]);
+
+    // Gross + Core provided on a split drum/reel row
+    assert.deepEqual(resolveSplitUnitWeights({ grossKg: 225, coreKg: 15, netKg: 0 }), {
+      grossKg: 225,
+      coreKg: 15,
+      netKg: 210,
+    });
+    // Net-only provided (Plastic Film / vendor bill Net weight)
+    assert.deepEqual(resolveSplitUnitWeights({ netKg: 180 }), {
+      grossKg: 180,
+      coreKg: 0,
+      netKg: 180,
+    });
   });
 });

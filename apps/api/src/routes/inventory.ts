@@ -5,6 +5,7 @@ import {
   canUserViewRates,
   inwardEntrySchema,
   outwardEntrySchema,
+  resolveSplitUnitWeights,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
@@ -276,12 +277,12 @@ export async function inventoryRoutes(app: FastifyInstance) {
 
       const entriesToCreate = hasSplitRolls
         ? d.rolls!.map((r, idx) => {
-            const netKg = Number(r.netKg.toFixed(3));
+            const w = resolveSplitUnitWeights(r);
             const computedMtr =
               r.mtr > 0
                 ? Number(r.mtr.toFixed(2))
                 : d.mtrMode === 'AUTO' && gmsPerMtr > 0
-                  ? Number(((netKg * 1000) / gmsPerMtr).toFixed(2))
+                  ? Number(((w.netKg * 1000) / gmsPerMtr).toFixed(2))
                   : 0;
             const customNo = r.rollNo?.trim().toUpperCase();
             const fallbackSingleNo = d.rolls!.length === 1 ? d.rollNo?.trim().toUpperCase() : '';
@@ -291,9 +292,9 @@ export async function inventoryRoutes(app: FastifyInstance) {
               `RL-${dateTag}-${baseRand}${d.rolls!.length > 1 ? `-${idx + 1}` : ''}`;
             return {
               rollNo: rollNo.slice(0, 75),
-              grossKg: netKg,
-              coreKg: 0,
-              netKg,
+              grossKg: w.grossKg,
+              coreKg: w.coreKg,
+              netKg: w.netKg,
               mtr: computedMtr,
               nosCount: 1,
             };
@@ -677,14 +678,17 @@ export async function inventoryRoutes(app: FastifyInstance) {
 
       const itemRolls = !unitLines
         ? d.rolls && d.rolls.length > 0
-          ? d.rolls.map((r) => ({
-              rollNo: r.rollNo?.trim().toUpperCase() || undefined,
-              netKg: Number(r.netKg.toFixed(3)),
-              grossKg: Number(r.netKg.toFixed(3)),
-              coreKg: 0,
-              mtr: Number((r.mtr ?? 0).toFixed(2)),
-              nosCount: 1,
-            }))
+          ? d.rolls.map((r) => {
+              const w = resolveSplitUnitWeights(r);
+              return {
+                rollNo: r.rollNo?.trim().toUpperCase() || undefined,
+                netKg: w.netKg,
+                grossKg: w.grossKg,
+                coreKg: w.coreKg,
+                mtr: Number((r.mtr ?? 0).toFixed(2)),
+                nosCount: 1,
+              };
+            })
           : (() => {
               const { netKg, grossKg, coreKg } = resolveReturnWeights(d);
               return [
@@ -1069,6 +1073,14 @@ export async function inventoryRoutes(app: FastifyInstance) {
             select: {
               rollNo: true,
               status: true,
+              inwardDocument: {
+                select: {
+                  id: true,
+                  invoiceNumber: true,
+                  fileName: true,
+                  mimeType: true,
+                },
+              },
               poReceipts: {
                 select: {
                   invoiceDetail: true,

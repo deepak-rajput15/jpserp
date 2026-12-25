@@ -210,6 +210,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
         include: {
           user: { select: { id: true, name: true, empCode: true } },
           customerOrder: { select: { id: true, poNumber: true, status: true } },
+          vendorInwardDocument: { select: { id: true, invoiceNumber: true, fileName: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 40,

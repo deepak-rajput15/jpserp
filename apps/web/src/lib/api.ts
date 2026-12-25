@@ -79,3 +79,86 @@ export async function apiFetchBlob(path: string): Promise<{ blob: Blob; filename
   const blob = await res.blob();
   return { blob, filename: match ? match[1] : null };
 }
+
+export interface NdjsonStreamEvent<T = unknown> {
+  type: 'stage' | 'tick' | 'done' | 'error';
+  stage?: string;
+  status?: 'running' | 'done';
+  detail?: string;
+  elapsedMs?: number;
+  data?: T;
+  error?: string;
+}
+
+export async function apiFetchNdjsonStream<T>(
+  path: string,
+  options: RequestInit,
+  onEvent: (ev: NdjsonStreamEvent<T>) => void
+): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(apiUrl(path), { ...options, headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('ndjson') || !res.body) {
+    const data = (await res.json()) as T;
+    return data;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalData: T | undefined;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: !done });
+      let nlIdx = buffer.indexOf('\n');
+      while (nlIdx >= 0) {
+        const line = buffer.slice(0, nlIdx).trim();
+        buffer = buffer.slice(nlIdx + 1);
+        if (line) {
+          const ev = JSON.parse(line) as NdjsonStreamEvent<T>;
+          onEvent(ev);
+          if (ev.type === 'error') {
+            throw new Error(ev.error || 'Streaming request failed');
+          }
+          if (ev.type === 'done' && ev.data !== undefined) {
+            finalData = ev.data;
+          }
+        }
+        nlIdx = buffer.indexOf('\n');
+      }
+    }
+    if (done) break;
+  }
+
+  const tail = buffer.trim();
+  if (tail) {
+    const ev = JSON.parse(tail) as NdjsonStreamEvent<T>;
+    onEvent(ev);
+    if (ev.type === 'error') {
+      throw new Error(ev.error || 'Streaming request failed');
+    }
+    if (ev.type === 'done' && ev.data !== undefined) {
+      finalData = ev.data;
+    }
+  }
+
+  if (finalData === undefined) {
+    throw new Error('AI extraction stream closed before returning final result');
+  }
+  return finalData;
+}

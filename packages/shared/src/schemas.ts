@@ -122,11 +122,26 @@ export const createLinerSpecSchema = z.object({
   notes: z.string().max(200).optional(),
 });
 
-export const rollSplitEntrySchema = z.object({
-  rollNo: z.string().max(80).trim().optional().or(z.literal('')),
-  netKg: z.number().positive('Roll Net Weight must be > 0'),
-  mtr: z.number().min(0).default(0),
-});
+export const rollSplitEntrySchema = z
+  .object({
+    rollNo: z.string().max(80).trim().optional().or(z.literal('')),
+    grossKg: z.number().min(0).optional(),
+    coreKg: z.number().min(0).optional(),
+    netKg: z.number().min(0).optional().default(0),
+    mtr: z.number().min(0).default(0),
+  })
+  .superRefine((r, ctx) => {
+    const g = r.grossKg ?? 0;
+    const c = r.coreKg ?? 0;
+    const n = r.netKg ?? 0;
+    if (n > 0) return;
+    if (g > 0 && g > c) return;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Unit Net Weight must be > 0 (or Gross Kg > Core Kg)',
+      path: ['netKg'],
+    });
+  });
 
 export const createItemSchema = z.object({
   categoryCode: z.string().min(2),
@@ -150,7 +165,7 @@ export const createItemSchema = z.object({
       inwardDate: z.string().optional(),
       ratePerKg: z.number().nonnegative().optional().nullable(),
       packingDesc: z.string().max(60).trim().optional(),
-      rolls: z.array(rollSplitEntrySchema).max(100).optional(),
+      rolls: z.array(rollSplitEntrySchema).max(200).optional(),
     })
     .optional(),
 });
@@ -183,7 +198,7 @@ export const inwardEntrySchema = z
     balanceRoll: z.boolean().default(true),
     ratePerKg: z.number().nonnegative().optional().nullable(),
     remarks: z.string().max(300).optional(),
-    rolls: z.array(rollSplitEntrySchema).max(100).optional(),
+    rolls: z.array(rollSplitEntrySchema).max(200).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.rolls && d.rolls.length > 0) return;
@@ -741,6 +756,81 @@ export const aiConfigSchema = z.object({
   geminiApiKey: z.string().max(240).trim().optional(),
   clearApiKey: z.boolean().optional().default(false),
   aiThinkingBudget: z.coerce.number().int().min(-1).max(8192).optional(),
+});
+
+// ---- MODULE 8: AI VENDOR RM INWARD BILLS & BATCH GRN ----
+
+export const inlineNewVendorSchema = z.object({
+  name: z.string().min(2, 'Vendor name required').max(140).trim(),
+  partyCode: z.string().max(24).trim().toUpperCase().optional().or(z.literal('')),
+  roles: z.array(partyRoleSchema).min(1).default(['VENDOR']),
+  suppliedCategories: z.array(z.string().max(40)).default([]),
+  gstin: z.string().max(20).trim().toUpperCase().optional().or(z.literal('')).nullable(),
+  pan: z.string().max(16).trim().toUpperCase().optional().or(z.literal('')).nullable(),
+  city: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  state: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  pincode: z.string().max(12).trim().optional().or(z.literal('')).nullable(),
+  address: z.string().max(400).trim().optional().or(z.literal('')).nullable(),
+  email: z.string().email('Invalid email').max(120).trim().optional().or(z.literal('')).nullable(),
+  phone: z.string().max(40).trim().optional().or(z.literal('')).nullable(),
+  creditDays: z.coerce.number().int().min(0).max(365).default(30),
+});
+
+export const aiVendorInwardLineInputSchema = z
+  .object({
+    sNo: z.coerce.number().int().positive(),
+    include: z.boolean().default(true),
+    itemId: z.string().uuid('Select JPS Master Material for each checked line'),
+    rawDescription: z.string().max(400).trim().optional().default(''),
+    poItemId: z.string().uuid().optional().nullable(),
+    rollNo: z.string().max(75).trim().toUpperCase().optional().or(z.literal('')),
+    grossKg: z.coerce.number().min(0).default(0),
+    coreKg: z.coerce.number().min(0).default(0),
+    netKg: z.coerce.number().min(0).default(0),
+    nosCount: z.coerce.number().int().min(0).default(1),
+    packSizeKg: z.coerce.number().min(0).optional().nullable(),
+    mtrMode: z.enum(['AUTO', 'MANUAL']).default('MANUAL'),
+    mtr: z.coerce.number().min(0).default(0),
+    ratePerKg: z.coerce.number().nonnegative().optional().nullable(),
+    rememberAlias: z.boolean().default(true),
+    rolls: z.array(rollSplitEntrySchema).max(200).optional(),
+  })
+  .superRefine((row, ctx) => {
+    if (!row.include) return;
+    if (row.rolls && row.rolls.length > 0) return;
+    if (row.netKg > 0) return;
+    if (row.grossKg > 0 && row.grossKg > row.coreKg) return;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `Row #${row.sNo}: Enter Net Kg > 0 (or Gross Kg > Core Kg, or split rolls)`,
+      path: ['netKg'],
+    });
+  });
+
+export const createAiVendorInwardSchema = z.object({
+  entryDate: z.string().min(4, 'Inward date required').max(40),
+  invoiceNumber: z.string().max(80).trim().optional().or(z.literal('')),
+  invoiceDate: z.string().max(40).trim().optional().nullable().or(z.literal('')),
+  vendorId: z.string().uuid().optional().nullable().or(z.literal('')),
+  inlineNewVendor: inlineNewVendorSchema.optional().nullable(),
+  vendorNameRaw: z.string().max(180).trim().optional().nullable().or(z.literal('')),
+  vendorGstin: z.string().max(24).trim().toUpperCase().optional().nullable().or(z.literal('')),
+  companyName: z.string().max(120).trim().optional().or(z.literal('')),
+  vehicleNo: z.string().max(40).trim().toUpperCase().optional().or(z.literal('')),
+  ewayBillNo: z.string().max(60).trim().optional().or(z.literal('')),
+  linkedPoId: z.string().uuid().optional().nullable().or(z.literal('')),
+  freightAmount: z.coerce.number().nonnegative().default(0),
+  grandTotal: z.coerce.number().nonnegative().default(0),
+  duplicateAck: z.boolean().optional().default(false),
+  remarks: z.string().max(500).trim().optional().or(z.literal('')),
+  aiConfidence: z.coerce.number().min(0).max(1).optional().nullable(),
+  aiModel: z.string().max(80).optional().nullable(),
+  aiMode: z.string().max(80).optional().nullable(),
+  aiWarnings: z.array(z.string()).default([]),
+  aiExtractedRaw: z.unknown().optional().nullable(),
+  usageLogId: z.string().uuid().optional().nullable(),
+  normalizedFile: normalizedPoFileSchema.optional().nullable(),
+  items: z.array(aiVendorInwardLineInputSchema).min(1, 'At least one item is required'),
 });
 
 

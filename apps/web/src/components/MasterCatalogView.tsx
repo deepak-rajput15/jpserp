@@ -34,7 +34,6 @@ import {
   Scale,
   Layers,
   IndianRupee,
-  Boxes,
   Receipt,
   CheckCircle2,
 } from 'lucide-react';
@@ -50,7 +49,13 @@ import {
   erpControlClass,
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
-import { calcFilmRollMtr, PlasticFilmRollsEditor, type FilmRollDraft } from './erp/PlasticFilmRollsEditor';
+import {
+  calcFilmRollMtr,
+  getCategoryUnitMeta,
+  PlasticFilmRollsEditor,
+  resolveDraftRowNetKg,
+  type FilmRollDraft,
+} from './erp/PlasticFilmRollsEditor';
 import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
 
 interface MasterItem {
@@ -173,10 +178,6 @@ export function MasterCatalogView({
   const [attrs, setAttrs] = useState<Record<string, string>>({});
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState('');
-  const [grossKg, setGrossKg] = useState('0');
-  const [coreKg, setCoreKg] = useState('0');
-  const [mtr, setMtr] = useState('0');
-  const [nosRolls, setNosRolls] = useState('0');
   const [filmOpeningRolls, setFilmOpeningRolls] = useState<FilmRollDraft[]>([]);
   const [vendors, setVendors] = useState<
     Array<{
@@ -427,8 +428,14 @@ export function MasterCatalogView({
     } else {
       setAttrs((prev) => ({ ...prev, [key]: val }));
     }
-    if (key === 'drumWtKg' && Number(nosRolls) > 0 && Number(val) > 0) {
-      setGrossKg(String(Number((Number(val) * Number(nosRolls)).toFixed(3))));
+    if ((key === 'drumWtKg' || key === 'bagWtKg') && Number(val) > 0) {
+      setFilmOpeningRolls((prevRolls) =>
+        prevRolls.map((r) =>
+          resolveDraftRowNetKg(r) <= 0 && !(r.grossKg || '').trim()
+            ? { ...r, netKg: String(Number(val)) }
+            : r
+        )
+      );
     }
   }
 
@@ -453,10 +460,6 @@ export function MasterCatalogView({
       ...(targetCode === 'INK' ? { hsnCode: '3215.1990', outputUnit: 'KG', drumWtKg: '20' } : {}),
       ...prefilledSub,
     });
-    setGrossKg('0');
-    setCoreKg('0');
-    setMtr('0');
-    setNosRolls('0');
     setFilmOpeningRolls([]);
     setShowCreate(true);
   }
@@ -481,24 +484,31 @@ export function MasterCatalogView({
     setItemVendorId(matchedVendor?.id ?? '');
     setShowAllMasterVendors(false);
     setAttrs(attrStr);
-    setGrossKg(it.openingStock ? String(Number(it.openingStock.grossKg)) : '0');
-    setCoreKg(it.openingStock ? String(Number(it.openingStock.coreKg)) : '0');
-    setMtr(it.openingStock ? String(Number(it.openingStock.mtr)) : '0');
-    setNosRolls(it.openingStock ? String(it.openingStock.nosRolls) : '0');
     setFilmOpeningRolls([]);
     setShowCreate(true);
   }
 
   const isPlasticFilmModal = modalCategoryDef.code === 'PLASTIC_FILM';
+  const modalUnitMeta = getCategoryUnitMeta(modalCategoryDef.code);
+  const openingTotalGross = Number(
+    filmOpeningRolls
+      .reduce((s, r) => {
+        const g = Number(r.grossKg) || 0;
+        const n = resolveDraftRowNetKg(r);
+        return s + (g > 0 ? g : n);
+      }, 0)
+      .toFixed(3)
+  );
+  const openingTotalCore = Number(
+    filmOpeningRolls.reduce((s, r) => s + (Number(r.coreKg) || 0), 0).toFixed(3)
+  );
   const filmOpeningTotalNet = Number(
-    filmOpeningRolls.reduce((s, r) => s + (Number(r.netKg) || 0), 0).toFixed(3)
+    filmOpeningRolls.reduce((s, r) => s + resolveDraftRowNetKg(r), 0).toFixed(3)
   );
   const filmOpeningTotalMtr = Number(
     filmOpeningRolls.reduce((s, r) => s + (Number(r.mtr) || 0), 0).toFixed(2)
   );
-  const netPreview = isPlasticFilmModal
-    ? filmOpeningTotalNet
-    : Math.max(0, Number(((Number(grossKg) || 0) - (Number(coreKg) || 0)).toFixed(3)));
+  const netPreview = filmOpeningTotalNet;
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -527,18 +537,18 @@ export function MasterCatalogView({
       const trimmedAlias = alias.trim().toUpperCase();
       const parsedAliases = trimmedAlias ? [trimmedAlias] : [];
 
-      const g = Number(grossKg) || 0;
-      const c = Number(coreKg) || 0;
-      const net = Math.max(0, Number((g - c).toFixed(3)));
-      if (!editingItem && isPlasticFilmModal) {
-        const invalidRollIdx = filmOpeningRolls.findIndex((r) => !(Number(r.netKg) > 0));
+      const hasOpeningUnits = !editingItem && filmOpeningRolls.length > 0;
+      if (hasOpeningUnits) {
+        const invalidRollIdx = filmOpeningRolls.findIndex((r) => resolveDraftRowNetKg(r) <= 0);
         if (invalidRollIdx !== -1) {
-          setModalError(`Roll #${invalidRollIdx + 1}: Please enter Net Weight (> 0 kg) or remove the row.`);
+          setModalError(
+            `${modalUnitMeta.singular} #${invalidRollIdx + 1}: Please enter Net Weight (> 0 kg) or remove the row.`
+          );
           setSubmitting(false);
           return;
         }
       }
-      const hasFilmRolls = !editingItem && isPlasticFilmModal && filmOpeningRolls.length > 0;
+
       const finalSku = useDefineBuilder ? buildDefineSku(defineInput) : skuCode.trim() || undefined;
       const effBaseUom =
         targetDef.code === 'INK' && attrs.outputUnit ? attrs.outputUnit : targetDef.baseUom;
@@ -567,10 +577,10 @@ export function MasterCatalogView({
             baseUom: effBaseUom,
             secondaryUom: targetDef.secondaryUom,
             attributes: parsedAttrs,
-            openingStock: hasFilmRolls
+            openingStock: hasOpeningUnits
               ? {
-                  grossKg: filmOpeningTotalNet,
-                  coreKg: 0,
+                  grossKg: openingTotalGross,
+                  coreKg: openingTotalCore,
                   netKg: filmOpeningTotalNet,
                   mtr: filmOpeningTotalMtr,
                   nosRolls: filmOpeningRolls.length,
@@ -579,30 +589,19 @@ export function MasterCatalogView({
                   inwardDate: invoiceDate || undefined,
                   ratePerKg:
                     user.effectiveCanViewRates && attrs.presentPrice ? Number(attrs.presentPrice) : undefined,
+                  packingDesc:
+                    targetDef.code === 'INK' && attrs.drumWtKg
+                      ? `${attrs.drumWtKg} X ${filmOpeningRolls.length}`
+                      : undefined,
                   rolls: filmOpeningRolls.map((r) => ({
                     rollNo: r.rollNo.trim(),
-                    netKg: Number(r.netKg),
+                    grossKg: (r.grossKg ?? '').trim() !== '' ? Number(r.grossKg) : undefined,
+                    coreKg: (r.coreKg ?? '').trim() !== '' ? Number(r.coreKg) : undefined,
+                    netKg: resolveDraftRowNetKg(r),
                     mtr: Number(r.mtr) || 0,
                   })),
                 }
-              : g > 0 || Number(mtr) > 0 || Number(nosRolls) > 0
-                ? {
-                  grossKg: g,
-                  coreKg: c,
-                  netKg: net,
-                  mtr: Number(mtr) || 0,
-                  nosRolls: Number(nosRolls) || 0,
-                  vendorId: itemVendorId || null,
-                  challanNo: invoiceNo.trim(),
-                  inwardDate: invoiceDate || undefined,
-                  ratePerKg:
-                    user.effectiveCanViewRates && attrs.presentPrice ? Number(attrs.presentPrice) : undefined,
-                  packingDesc:
-                    targetDef.code === 'INK' && attrs.drumWtKg && Number(nosRolls) > 0
-                      ? `${attrs.drumWtKg} X ${nosRolls}`
-                      : undefined,
-                }
-                : undefined,
+              : undefined,
           }),
         });
       }
@@ -616,10 +615,6 @@ export function MasterCatalogView({
       setInvoiceNo('');
       setInvoiceDate('');
       setAttrs({});
-      setGrossKg('0');
-      setCoreKg('0');
-      setMtr('0');
-      setNosRolls('0');
       setFilmOpeningRolls([]);
       await loadItems();
     } catch (err) {
@@ -1233,10 +1228,9 @@ export function MasterCatalogView({
                 }
                 rightSlot={
                   <div className="flex flex-wrap items-center gap-2">
-                    {modalCategoryDef.code === 'INK' && attrs.drumWtKg && Number(nosRolls) > 0 && (
+                    {modalCategoryDef.code === 'INK' && filmOpeningRolls.length > 0 && (
                       <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-mono font-bold">
-                        Packing: {attrs.drumWtKg} × {nosRolls} = {(Number(attrs.drumWtKg) * Number(nosRolls)).toFixed(2)}{' '}
-                        {attrs.outputUnit || 'KG'}
+                        {filmOpeningRolls.length} Drums = {netPreview} {attrs.outputUnit || 'KG'}
                       </span>
                     )}
                     <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-bold">
@@ -1263,50 +1257,22 @@ export function MasterCatalogView({
                       </ErpField>
                       <ErpField label="Packing Preview">
                         <div className="h-10 px-3 rounded-xl border border-slate-200 bg-white flex items-center text-xs font-mono text-slate-700 shadow-2xs">
-                          {attrs.drumWtKg || '20'} Kg × {nosRolls || '0'} Drums → O/P: {attrs.outputUnit || 'KG'}
+                          {attrs.drumWtKg || '20'} Kg × {filmOpeningRolls.length} Drums → O/P: {attrs.outputUnit || 'KG'}
                         </div>
                       </ErpField>
                     </div>
                   )}
 
-                  {isPlasticFilmModal ? (
-                    <PlasticFilmRollsEditor
-                      rolls={filmOpeningRolls}
-                      onChange={setFilmOpeningRolls}
-                      minRolls={0}
-                      gmsPerMtr={Number(attrs.gmsPerMtr) || 0}
-                      autoCalcMtr={Number(attrs.gmsPerMtr) > 0}
-                      rollNoPrefix="OP"
-                    />
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <ErpField label={modalCategoryDef.code === 'INK' ? 'No. of Drums' : 'Rolls / Nos'}>
-                        <ErpInput
-                          type="number"
-                          icon={<Boxes className="w-3.5 h-3.5" />}
-                          unit={modalCategoryDef.code === 'INK' ? 'Drums' : 'Nos'}
-                          value={nosRolls}
-                          className="!bg-white font-mono"
-                          onChange={(e) => {
-                            const cnt = e.target.value;
-                            setNosRolls(cnt);
-                            if (modalCategoryDef.code === 'INK' && Number(attrs.drumWtKg) > 0 && Number(cnt) > 0) {
-                              setGrossKg(String(Number((Number(attrs.drumWtKg) * Number(cnt)).toFixed(3))));
-                            }
-                          }}
-                        />
-                      </ErpField>
-                      <ErpField label={modalCategoryDef.code === 'INK' ? 'Qty / Gross Wt' : 'Gross Kg'}>
-                        <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={grossKg} onChange={(e) => setGrossKg(e.target.value)} className="!bg-white font-mono" />
-                      </ErpField>
-                      <ErpField label="Core / Tare Kg">
-                        <ErpInput type="number" step="0.001" icon={<Scale className="w-3.5 h-3.5" />} unit="Kg" value={coreKg} onChange={(e) => setCoreKg(e.target.value)} className="!bg-white font-mono" />
-                      </ErpField>
-                      <ErpField label="Length">
-                        <ErpInput type="number" step="0.01" icon={<Ruler className="w-3.5 h-3.5" />} unit="Mtr" value={mtr} onChange={(e) => setMtr(e.target.value)} className="!bg-white font-mono" />
-                      </ErpField>
-                    </div>
-                  )}
+                  <PlasticFilmRollsEditor
+                    categoryCode={modalCategoryDef.code}
+                    rolls={filmOpeningRolls}
+                    onChange={setFilmOpeningRolls}
+                    minRolls={0}
+                    gmsPerMtr={Number(attrs.gmsPerMtr) || 0}
+                    autoCalcMtr={isPlasticFilmModal && Number(attrs.gmsPerMtr) > 0}
+                    defaultUnitWeightKg={Number(attrs.drumWtKg || attrs.bagWtKg || 0)}
+                    rollNoPrefix="OP"
+                  />
                 </div>
               </ErpFormSection>
             ) : (

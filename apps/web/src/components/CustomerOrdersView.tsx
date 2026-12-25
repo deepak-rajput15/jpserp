@@ -286,6 +286,7 @@ interface AiUsageResponse {
   };
   recentLogs: Array<{
     id: string;
+    flowType?: 'CUSTOMER_PO' | 'VENDOR_INWARD' | string;
     createdAt: string;
     fileName: string;
     aiMode: string;
@@ -303,6 +304,7 @@ interface AiUsageResponse {
     extractedPoNumber?: string | null;
     extractedBuyer?: string | null;
     customerOrder?: { id: string; poNumber: string; status: string } | null;
+    vendorInwardDocument?: { id: string; invoiceNumber: string | null; fileName: string } | null;
     user?: { id: string; name: string; empCode: string } | null;
   }>;
 }
@@ -1549,8 +1551,13 @@ export function CustomerOrdersView({ user }: { user: SessionUser }) {
                                 </td>
                                 <td className="py-2 px-3 max-w-[200px]">
                                   <div className="font-semibold text-slate-800 truncate">
-                                    {log.customerOrder?.poNumber || log.extractedPoNumber || '—'}
-                                    {log.customerOrder && (
+                                    {log.flowType === 'VENDOR_INWARD' && (
+                                      <span className="mr-1 px-1.5 py-0.2 rounded bg-teal-50 border border-teal-200 text-[9px] text-teal-700">
+                                        Vendor Bill
+                                      </span>
+                                    )}
+                                    {log.customerOrder?.poNumber || log.vendorInwardDocument?.invoiceNumber || log.extractedPoNumber || '—'}
+                                    {(log.customerOrder || log.vendorInwardDocument) && (
                                       <span className="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-[9px] text-emerald-700">
                                         Saved
                                       </span>

@@ -1,6 +1,41 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import heicConvert from 'heic-convert';
 import { PDFDocument } from 'pdf-lib';
 import { extractText } from 'unpdf';
+
+const execFileAsync = promisify(execFile);
+
+async function optimizeImageWithSips(rawBuffer: Buffer, extHint: string): Promise<Buffer | null> {
+  if (process.platform !== 'darwin') return null;
+  const tag = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const inPath = path.join(os.tmpdir(), `jps_in_${tag}.${extHint}`);
+  const outPath = path.join(os.tmpdir(), `jps_out_${tag}.jpg`);
+  try {
+    await fs.writeFile(inPath, rawBuffer);
+    await execFileAsync('/usr/bin/sips', [
+      '-Z',
+      '2200',
+      '-s',
+      'format',
+      'jpeg',
+      '-s',
+      'formatOptions',
+      '82',
+      inPath,
+      '--out',
+      outPath,
+    ]);
+    return await fs.readFile(outPath);
+  } catch {
+    return null;
+  } finally {
+    await Promise.allSettled([fs.unlink(inPath), fs.unlink(outPath)]);
+  }
+}
 import {
   computeGeminiCostEstimate,
   derivePanFromGstin,
@@ -74,8 +109,8 @@ export interface NormalizedPoUpload {
   convertedFromHeic: boolean;
 }
 
-const JPS_KNOWN_GSTINS = new Set(['09AAACJ3433B1Z2']);
-const JPS_NAME_RE = /JPS\s*PLASTICS?/i;
+export const JPS_KNOWN_GSTINS = new Set(['09AAACJ3433B1Z2']);
+export const JPS_NAME_RE = /JPS\s*PLASTICS?/i;
 
 const BOILERPLATE_RE =
   /\b(STCPO|STANDARD\s+TERMS\s+(?:AND|&)\s+CONDITIONS|GENERAL\s+TERMS\s+(?:AND|&)\s+CONDITIONS|FORCE\s+MAJEURE|ARBITRATION|INDEMNITY|ANTI[\s-]*BRIBERY|CORRUPTION|CODE\s+OF\s+CONDUCT|SAFETY\s+INSTRUCTIONS|DETAILED\s+GUIDELINES|CONFIDENTIALITY|JURISDICTION\s+AND\s+DISPUTE)\b/i;
@@ -164,12 +199,18 @@ export async function normalizeUploadedPoFile(input: {
   const lowerMime = input.mimeType.toLowerCase();
 
   if (lowerMime.includes('heic') || lowerMime.includes('heif') || /\.(heic|heif)$/.test(lowerName)) {
-    const jpegBuffer = await heicConvert({
-      buffer: rawBuffer,
-      format: 'JPEG',
-      quality: 0.9,
-    });
-    const normalizedBuf = Buffer.isBuffer(jpegBuffer) ? jpegBuffer : Buffer.from(jpegBuffer);
+    const sipsBuf = await optimizeImageWithSips(rawBuffer, 'heic');
+    let normalizedBuf: Buffer;
+    if (sipsBuf && sipsBuf.length > 0) {
+      normalizedBuf = sipsBuf;
+    } else {
+      const jpegBuffer = await heicConvert({
+        buffer: rawBuffer,
+        format: 'JPEG',
+        quality: 0.85,
+      });
+      normalizedBuf = Buffer.isBuffer(jpegBuffer) ? jpegBuffer : Buffer.from(jpegBuffer);
+    }
     return {
       fileName: input.fileName.replace(/\.(heic|heif)$/i, '.jpg'),
       mimeType: 'image/jpeg',
@@ -193,11 +234,21 @@ export async function normalizeUploadedPoFile(input: {
 
   const allowedImageMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
   if (allowedImageMimes.has(lowerMime)) {
+    let outBuf: Buffer = rawBuffer;
+    let outMime = lowerMime === 'image/jpg' ? 'image/jpeg' : lowerMime;
+    if (rawBuffer.length > 1.4 * 1024 * 1024) {
+      const ext = outMime.split('/')[1] || 'jpg';
+      const resized = await optimizeImageWithSips(rawBuffer, ext);
+      if (resized && resized.length > 0 && resized.length < rawBuffer.length) {
+        outBuf = resized;
+        outMime = 'image/jpeg';
+      }
+    }
     return {
       fileName: input.fileName,
-      mimeType: lowerMime === 'image/jpg' ? 'image/jpeg' : lowerMime,
-      buffer: rawBuffer,
-      sizeBytes: rawBuffer.length,
+      mimeType: outMime,
+      buffer: outBuf,
+      sizeBytes: outBuf.length,
       sourceType: 'AI_IMAGE',
       convertedFromHeic: false,
     };
@@ -206,7 +257,7 @@ export async function normalizeUploadedPoFile(input: {
   throw new Error('Unsupported file type. Allowed: PDF, JPG, PNG, WEBP, HEIC.');
 }
 
-async function preparePdfForExtraction(pdfBuffer: Buffer): Promise<{
+export async function preparePdfForExtraction(pdfBuffer: Buffer): Promise<{
   pageCount: number;
   pagesSent: number[];
   geminiPdfBuffer: Buffer;
@@ -248,7 +299,7 @@ async function preparePdfForExtraction(pdfBuffer: Buffer): Promise<{
   return { pageCount, pagesSent, geminiPdfBuffer, pageTexts, mergedText };
 }
 
-function normalizeDateToIso(raw?: string | null): string {
+export function normalizeDateToIso(raw?: string | null): string {
   const s = (raw || '').trim();
   if (!s) return new Date().toISOString().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
@@ -481,56 +532,106 @@ CRITICAL EXTRACTION RULES:
 4. UNCERTAINTY:
    - If text is blurry, cut off, handwritten, or ambiguous, still give your best reading AND list those field names in uncertainFields with lower confidence (<0.8).`;
 
-async function callGeminiFlashExtract(
-  apiKey: string,
-  payloadBuffer: Buffer,
-  mimeType: string,
-  pageHintText: string,
-  thinkingBudget = 0
-): Promise<{
-  draft: ExtractedCustomerPoDraft;
-  raw: unknown;
+export async function callGeminiStructuredContent<T>(params: {
+  apiKey: string;
+  payloadBuffer: Buffer;
+  mimeType: string;
+  promptText: string;
+  responseSchema: Record<string, unknown>;
+  thinkingBudget?: number;
+  onAttempt?: (attempt: number, maxAttempts: number, detail: string) => void;
+}): Promise<{
+  parsed: T;
+  modelUsed: string;
   tokens: { promptTokens: number; candidatesTokens: number; thoughtsTokens: number; cachedTokens: number };
 }> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
-
   const parts: Array<Record<string, unknown>> = [
     {
       inline_data: {
-        mime_type: mimeType,
-        data: payloadBuffer.toString('base64'),
+        mime_type: params.mimeType,
+        data: params.payloadBuffer.toString('base64'),
       },
     },
-    {
-      text: `${JPS_GEMINI_SYSTEM_PROMPT}\n\nDocument file MIME: ${mimeType}. Extract complete PO JSON adhering strictly to the schema.${
-        pageHintText ? '' : '\nNote: Scan/photo input — read tables row by row carefully.'
-      }`,
-    },
+    { text: params.promptText },
   ];
 
-  const generationConfig: Record<string, unknown> = {
-    temperature: 0.1,
-    responseMimeType: 'application/json',
-    responseSchema: GEMINI_RESPONSE_SCHEMA,
-    thinkingConfig: {
-      thinkingBudget,
-    },
-  };
+  const attemptModels = [
+    { model: 'gemini-2.5-flash', timeoutMs: 32000 },
+    { model: 'gemini-2.5-flash-lite', timeoutMs: 25000 },
+  ];
+  let lastErr: Error | null = null;
+  let response: Response | null = null;
+  let modelUsed = 'gemini-2.5-flash';
+  const maxAttempts = attemptModels.length;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  for (let idx = 0; idx < maxAttempts; idx++) {
+    const attempt = idx + 1;
+    const { model: modelName, timeoutMs } = attemptModels[idx];
+    modelUsed = modelName;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      params.apiKey
+    )}`;
+
+    const genConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: params.responseSchema,
+    };
+    if (modelName === 'gemini-2.5-flash') {
+      genConfig.thinkingConfig = {
+        thinkingBudget: params.thinkingBudget ?? 0,
+      };
+    }
+
+    const bodyStr = JSON.stringify({
       contents: [{ role: 'user', parts }],
-      generationConfig,
-    }),
-  });
+      generationConfig: genConfig,
+    });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Gemini API HTTP ${response.status}: ${errText.slice(0, 260)}`);
+    params.onAttempt?.(
+      attempt,
+      maxAttempts,
+      attempt === 1
+        ? 'Gemini 2.5 Flash reading invoice table, handwritten Mfd Brand & Gate Stamp...'
+        : 'Primary model busy/slow — switching to backup model Gemini 2.5 Flash-Lite (attempt 2/2)...'
+    );
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        response = res;
+        break;
+      }
+      const errText = await res.text();
+      lastErr = new Error(`Gemini ${modelName} HTTP ${res.status}: ${errText.slice(0, 180)}`);
+      if (![404, 429, 500, 502, 503, 504].includes(res.status) || attempt === maxAttempts) {
+        throw lastErr;
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      const msg = lastErr.message.toLowerCase();
+      const retryable =
+        msg.includes('503') ||
+        msg.includes('429') ||
+        msg.includes('502') ||
+        msg.includes('504') ||
+        msg.includes('fetch failed') ||
+        msg.includes('timeout') ||
+        msg.includes('aborted');
+      if (!retryable || attempt === maxAttempts) {
+        throw lastErr;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1000 * attempt));
+  }
+
+  if (!response) {
+    throw lastErr || new Error('Gemini API request failed');
   }
 
   const json = (await response.json()) as {
@@ -548,18 +649,46 @@ async function callGeminiFlashExtract(
   if (!rawText) {
     throw new Error('Gemini API returned empty extraction candidate');
   }
-  const parsed = JSON.parse(rawText) as Partial<ExtractedCustomerPoDraft>;
-  const watermarks = detectWatermarkFlags(pageHintText);
+  const parsed = JSON.parse(rawText) as T;
   const um = json.usageMetadata || {};
   return {
-    draft: sanitizeDraftPostExtract(parsed, watermarks),
-    raw: parsed,
+    parsed,
+    modelUsed,
     tokens: {
       promptTokens: Number(um.promptTokenCount) || 0,
       candidatesTokens: Number(um.candidatesTokenCount) || 0,
       thoughtsTokens: Number(um.thoughtsTokenCount) || 0,
       cachedTokens: Number(um.cachedContentTokenCount) || 0,
     },
+  };
+}
+
+async function callGeminiFlashExtract(
+  apiKey: string,
+  payloadBuffer: Buffer,
+  mimeType: string,
+  pageHintText: string,
+  thinkingBudget = 0
+): Promise<{
+  draft: ExtractedCustomerPoDraft;
+  raw: unknown;
+  tokens: { promptTokens: number; candidatesTokens: number; thoughtsTokens: number; cachedTokens: number };
+}> {
+  const { parsed, tokens } = await callGeminiStructuredContent<Partial<ExtractedCustomerPoDraft>>({
+    apiKey,
+    payloadBuffer,
+    mimeType,
+    promptText: `${JPS_GEMINI_SYSTEM_PROMPT}\n\nDocument file MIME: ${mimeType}. Extract complete PO JSON adhering strictly to the schema.${
+      pageHintText ? '' : '\nNote: Scan/photo input — read tables row by row carefully.'
+    }`,
+    responseSchema: GEMINI_RESPONSE_SCHEMA,
+    thinkingBudget,
+  });
+  const watermarks = detectWatermarkFlags(pageHintText);
+  return {
+    draft: sanitizeDraftPostExtract(parsed, watermarks),
+    raw: parsed,
+    tokens,
   };
 }
 

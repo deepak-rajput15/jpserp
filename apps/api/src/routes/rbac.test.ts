@@ -22,6 +22,10 @@ import {
   extractPoFromTextHeuristic,
   selectRelevantPdfPages,
 } from '../lib/customerPoExtractor.js';
+import {
+  extractVendorBillHeuristic,
+  inferRmCategoryFromText,
+} from '../lib/vendorInwardExtractor.js';
 
 describe('API Health & Auth Guard', () => {
   it('returns ok on /health', async () => {
@@ -1197,6 +1201,103 @@ describe('Module 7 AI Customer PO Intake & Guardrails', () => {
       },
     });
     assert.equal(unackedWatermark.statusCode, 400);
+
+    await app.close();
+  });
+
+  it('infers RM categories, parses vendor bill heuristics without self-GSTIN, and enforces Store & Tier-2 RBAC', async () => {
+    assert.equal(inferRmCategoryFromText('BOPP FILM 12 MIC', '39202020'), 'PLASTIC_FILM');
+    assert.equal(inferRmCategoryFromText('XGL-0365 MEDIUM', '32151990'), 'INK');
+    assert.equal(inferRmCategoryFromText('TOLUENE', '29023000'), 'SOLVENT');
+    assert.equal(inferRmCategoryFromText('KRAFT PAPER 100 GSM', '4804'), 'PAPER');
+    assert.equal(inferRmCategoryFromText('PP 19 T G UNLAMINATED FABRIC', '39269080'), 'UNLAM_FABRIC_PUR');
+
+    const heuristic = extractVendorBillHeuristic(`
+      Supplier: JAGRITI PLASTICS GSTIN: 09AAAFJ1234K1Z5
+      Buyer: JPS PLASTICS PVT LTD GSTIN: 09AAACJ3433B1Z2
+      Invoice No: JP/26-27/1142 Order No: 3301
+      Vehicle No: UP17AT4921 Grand Total: 1,89,567.00
+    `);
+    assert.equal(heuristic.vendorGstin, '09AAAFJ1234K1Z5');
+    assert.equal(heuristic.invoiceNumber, 'JP/26-27/1142');
+    assert.equal(heuristic.poNumber, '3301');
+    assert.equal(heuristic.vehicleNo, 'UP17AT4921');
+    assert.equal(heuristic.grandTotal, 189567);
+
+    const app = await buildApp();
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/inventory/ai-inward/docs' })).statusCode, 401);
+
+    // User outside STORE module (Dispatch Tier 3) must be blocked by requireModule('STORE')
+    const dispatchToken = app.jwt.sign({
+      userId: 'u-disp',
+      empCode: 'OPR002',
+      name: 'Dispatch Opr',
+      tier: 'TIER_3',
+      departmentId: 'd-disp',
+      departmentCode: 'DISPATCH',
+      canViewRates: false,
+    });
+    const noStoreRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/ai-inward/extract',
+      headers: { authorization: `Bearer ${dispatchToken}` },
+      payload: {
+        fileName: 'bill.png',
+        mimeType: 'image/png',
+        fileBase64: Buffer.from('test').toString('base64'),
+      },
+    });
+    assert.equal(noStoreRes.statusCode, 403);
+
+    // Store Tier 3 has STORE module & INWARD_CREATE, but CANNOT inline-create a new Vendor (requires PARTY_CREATE)
+    const storeTier3Token = app.jwt.sign({
+      userId: 'u-store3',
+      empCode: 'OPR003',
+      name: 'Store Opr',
+      tier: 'TIER_3',
+      departmentId: 'd-store',
+      departmentCode: 'STORE',
+      canViewRates: false,
+    });
+    const forbiddenVendorRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/ai-inward',
+      headers: { authorization: `Bearer ${storeTier3Token}` },
+      payload: {
+        invoiceNumber: 'INV-9001',
+        entryDate: '2026-12-23',
+        inlineNewVendor: { name: 'Unboarded Chemical Supplier' },
+        items: [{ sNo: 1, itemId: '11111111-1111-4111-8111-111111111111', netKg: 210 }],
+      },
+    });
+    assert.equal(forbiddenVendorRes.statusCode, 403);
+
+    // Multi-unit split payloads with Gross/Core weights validate cleanly across Onboarding, Inward & AI Inward
+    const splitOpeningValid = createItemSchema.safeParse({
+      categoryCode: 'SOLVENT',
+      displayName: 'ETHYL ACETATE SPLIT TEST',
+      openingStock: {
+        grossKg: 440,
+        coreKg: 20,
+        netKg: 420,
+        nosRolls: 2,
+        rolls: [
+          { rollNo: 'DRUM-1', grossKg: 220, coreKg: 10, netKg: 210, mtr: 0 },
+          { rollNo: 'DRUM-2', grossKg: 220, coreKg: 10, netKg: 210, mtr: 0 },
+        ],
+      },
+    });
+    assert.equal(splitOpeningValid.success, true);
+
+    const splitInwardGrossCoreValid = inwardEntrySchema.safeParse({
+      itemId: '11111111-1111-4111-8111-111111111111',
+      nosCount: 2,
+      rolls: [
+        { rollNo: 'D1', grossKg: 220, coreKg: 10 },
+        { rollNo: 'D2', netKg: 210 },
+      ],
+    });
+    assert.equal(splitInwardGrossCoreValid.success, true);
 
     await app.close();
   });

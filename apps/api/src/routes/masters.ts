@@ -8,6 +8,7 @@ import {
   canUserViewRates,
   createItemSchema,
   parseUnlamFabricSpec,
+  resolveSplitUnitWeights,
   updateItemSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
@@ -237,21 +238,36 @@ export async function masterRoutes(app: FastifyInstance) {
         if (d.openingStock) {
           const os = d.openingStock;
           const osRolls = os.rolls && os.rolls.length > 0 ? os.rolls : null;
-          const computedNet = osRolls
-            ? Number(osRolls.reduce((s, r) => s + r.netKg, 0).toFixed(3))
+          const resolvedOsUnits = osRolls
+            ? osRolls.map((r, idx) => {
+                const w = resolveSplitUnitWeights(r);
+                return {
+                  rollNo: (r.rollNo?.trim().toUpperCase() || `OP-${item.skuCode}-R${idx + 1}`).slice(0, 75),
+                  grossKg: w.grossKg,
+                  coreKg: w.coreKg,
+                  netKg: w.netKg,
+                  mtr: Number((r.mtr || 0).toFixed(2)),
+                  nos: 1,
+                };
+              })
+            : null;
+          const computedNet = resolvedOsUnits
+            ? Number(resolvedOsUnits.reduce((s, r) => s + r.netKg, 0).toFixed(3))
             : os.netKg > 0
               ? os.netKg
               : Math.max(0, Number((os.grossKg - os.coreKg).toFixed(3)));
-          const computedGross = osRolls
-            ? computedNet
+          const computedGross = resolvedOsUnits
+            ? Number(resolvedOsUnits.reduce((s, r) => s + r.grossKg, 0).toFixed(3))
             : os.grossKg > 0
               ? os.grossKg
               : computedNet;
-          const computedCore = osRolls ? 0 : os.coreKg;
-          const computedMtr = osRolls
-            ? Number(osRolls.reduce((s, r) => s + (r.mtr || 0), 0).toFixed(2))
+          const computedCore = resolvedOsUnits
+            ? Number(resolvedOsUnits.reduce((s, r) => s + r.coreKg, 0).toFixed(3))
+            : os.coreKg;
+          const computedMtr = resolvedOsUnits
+            ? Number(resolvedOsUnits.reduce((s, r) => s + (r.mtr || 0), 0).toFixed(2))
             : os.mtr;
-          const computedNos = osRolls ? osRolls.length : os.nosRolls;
+          const computedNos = resolvedOsUnits ? resolvedOsUnits.length : os.nosRolls;
           const entryDate = os.inwardDate ? new Date(os.inwardDate) : new Date();
           const hasInvoice = Boolean(os.challanNo && os.challanNo.trim().length > 0);
           await tx.openingStock.create({
@@ -271,15 +287,8 @@ export async function masterRoutes(app: FastifyInstance) {
               os.packingDesc?.trim() ||
               (typeof d.attributes?.manufacturer === 'string' && d.attributes.manufacturer) ||
               'OPENING BALANCE';
-            const rollEntries = osRolls
-              ? osRolls.map((r, idx) => ({
-                  rollNo: (r.rollNo?.trim().toUpperCase() || `OP-${item.skuCode}-R${idx + 1}`).slice(0, 75),
-                  grossKg: Number(r.netKg.toFixed(3)),
-                  coreKg: 0,
-                  netKg: Number(r.netKg.toFixed(3)),
-                  mtr: Number((r.mtr || 0).toFixed(2)),
-                  nos: 1,
-                }))
+            const rollEntries = resolvedOsUnits
+              ? resolvedOsUnits
               : [
                   {
                     rollNo: `OP-${item.skuCode}`.slice(0, 75),

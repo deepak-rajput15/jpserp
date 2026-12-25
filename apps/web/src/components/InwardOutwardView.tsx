@@ -12,12 +12,14 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Boxes,
+  FileText,
   History,
   RotateCcw,
   Search,
   Send,
+  Sparkles,
 } from 'lucide-react';
-import { apiFetch, type SessionUser } from '../lib/api';
+import { apiFetch, apiFetchBlob, type SessionUser } from '../lib/api';
 import {
   ErpBanner,
   ErpField,
@@ -30,8 +32,19 @@ import {
   erpControlClass,
 } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
-import { calcFilmRollMtr, PlasticFilmRollsEditor, type FilmRollDraft } from './erp/PlasticFilmRollsEditor';
+import {
+  calcFilmRollMtr,
+  getCategoryUnitMeta,
+  PlasticFilmRollsEditor,
+  resolveDraftRowNetKg,
+  type FilmRollDraft,
+} from './erp/PlasticFilmRollsEditor';
 import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
+import {
+  AiVendorDocsModal,
+  AiVendorInwardModal,
+  type AiVendorCommitSuccess,
+} from './erp/AiVendorInwardModal';
 
 type SubTab = 'stock' | 'inward' | 'outward' | 'return' | 'ledger';
 
@@ -176,6 +189,12 @@ interface LedgerRow {
   stockUnit: {
     rollNo: string;
     status: string;
+    inwardDocument?: {
+      id: string;
+      invoiceNumber: string | null;
+      fileName: string;
+      mimeType: string;
+    } | null;
     poReceipts?: Array<{
       invoiceDetail: string;
       po?: { poNumber: string } | null;
@@ -221,6 +240,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [aiInwardOpen, setAiInwardOpen] = useState(false);
+  const [aiDocsOpen, setAiDocsOpen] = useState(false);
 
   // Inward form
   const [inCatCode, setInCatCode] = useState('PLASTIC_FILM');
@@ -232,13 +253,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [inManufacturerId, setInManufacturerId] = useState('');
   const [showAllInManufacturers, setShowAllInManufacturers] = useState(false);
   const [inChallan, setInChallan] = useState('');
-  const [inRollNo, setInRollNo] = useState('');
-  const [inGross, setInGross] = useState('');
-  const [inCore, setInCore] = useState('');
   const [inMtrMode, setInMtrMode] = useState<'AUTO' | 'MANUAL'>('MANUAL');
-  const [inMtr, setInMtr] = useState('');
-  const [inNos, setInNos] = useState('1');
-  const [inFilmRolls, setInFilmRolls] = useState<FilmRollDraft[]>([{ rollNo: '', netKg: '', mtr: '' }]);
+  const [inFilmRolls, setInFilmRolls] = useState<FilmRollDraft[]>([
+    { rollNo: '', grossKg: '', coreKg: '', netKg: '', mtr: '' },
+  ]);
   const [inRate, setInRate] = useState('');
   const [inRemarks, setInRemarks] = useState('');
 
@@ -484,6 +502,31 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     }
   }
 
+  async function handleAiVendorSaved(res: AiVendorCommitSuccess) {
+    setAiInwardOpen(false);
+    setBanner({
+      type: 'ok',
+      text: `AI Batch Inward Saved! Created ${res.unitsCount} stock lot${res.unitsCount === 1 ? '' : 's'} (+${res.totalNetKg.toLocaleString('en-IN')} kg)${
+        res.createdVendor ? ` • Onboarded Vendor ${res.createdVendor.name} (${res.createdVendor.partyCode})` : ''
+      }`,
+    });
+    await Promise.all([
+      loadFormCatalogs(),
+      stockCatCode ? loadStockData() : Promise.resolve(),
+      loadLedger(),
+    ]);
+  }
+
+  async function openLedgerBillFile(docId: string) {
+    try {
+      const { blob } = await apiFetchBlob(`/api/v1/inventory/ai-inward/docs/${docId}/file`);
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to open archived vendor bill' });
+    }
+  }
+
   useEffect(() => {
     loadFormCatalogs();
   }, []);
@@ -593,33 +636,29 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const selectedInCat = CATEGORY_BY_CODE.get(inCatCode);
   const selectedInItem = allItems.find((i) => i.id === inItemId);
   const selectedInGmsPerMtr = Number(selectedInItem?.attributes?.gmsPerMtr || 0);
+  const inUnitMeta = getCategoryUnitMeta(inCatCode);
   const {
     supportsMtr: inSupportsMtr,
     canAutoMtr: inCanAutoMtr,
     showMtrModeToggle: inShowMtrModeToggle,
     effectiveMtrMode: inEffectiveMtrMode,
-    grossNum: inGrossNum,
-    coreNum: inCoreNum,
-    netKg: inNetPreview,
-    mtrPreview: inAutoMtrPreview,
-    countMeta: inCountMeta,
   } = computeRollWeightAndMtr({
     categoryCode: inCatCode,
     gmsPerMtr: selectedInGmsPerMtr,
-    grossStr: inGross,
-    coreStr: inCore,
+    grossStr: '0',
+    coreStr: '0',
     mtrMode: inMtrMode,
-    manualMtrStr: inMtr,
+    manualMtrStr: '0',
   });
 
   const isFilmInward = inCatCode === 'PLASTIC_FILM';
   const filmInTotalNet = Number(
-    inFilmRolls.reduce((s, r) => s + (Number(r.netKg) || 0), 0).toFixed(3)
+    inFilmRolls.reduce((s, r) => s + resolveDraftRowNetKg(r), 0).toFixed(3)
   );
   const filmInTotalMtr = Number(
     inFilmRolls
       .reduce((s, r) => {
-        const net = Number(r.netKg) || 0;
+        const net = resolveDraftRowNetKg(r);
         const m =
           inEffectiveMtrMode === 'AUTO' && selectedInGmsPerMtr > 0 && net > 0
             ? Number(((net * 1000) / selectedInGmsPerMtr).toFixed(2))
@@ -692,13 +731,16 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
   const outItemOptions = Array.from(outItemGroupMap.values())
     .sort((a, b) => a.item.displayName.localeCompare(b.item.displayName))
-    .map(({ item, count, totalKg, totalMtr }) => ({
-      value: item.id,
-      label: item.displayName,
-      sublabel: `${count} Roll${count > 1 ? 's' : ''} • ${totalKg.toLocaleString()} kg${
-        totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''
-      } • ${item.skuCode}`,
-    }));
+    .map(({ item, count, totalKg, totalMtr }) => {
+      const um = getCategoryUnitMeta(item.category.code);
+      return {
+        value: item.id,
+        label: item.displayName,
+        sublabel: `${count} ${count === 1 ? um.singular : um.plural} • ${totalKg.toLocaleString()} kg${
+          totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''
+        } • ${item.skuCode}`,
+      };
+    });
 
   const outItemUnits = (
     outItemId
@@ -709,6 +751,9 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     .sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
 
   const outSelectedItemSummary = outItemId ? outItemGroupMap.get(outItemId) : undefined;
+  const outUnitMeta = getCategoryUnitMeta(
+    outItemUnits[0]?.item.category.code || (outCatCode !== 'ALL' ? outCatCode : 'PLASTIC_FILM')
+  );
   const outSupportsMtr =
     outItemUnits.length === 0 ||
     categorySupportsMeters(outItemUnits[0]?.item.category.code) ||
@@ -1001,11 +1046,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
 
   function resetInwardForm() {
-    setInGross('');
-    setInCore('');
-    setInMtr('');
-    setInFilmRolls([{ rollNo: '', netKg: '', mtr: '' }]);
-    setInRollNo('');
+    setInFilmRolls([{ rollNo: '', grossKg: '', coreKg: '', netKg: '', mtr: '' }]);
     setInChallan('');
     setInRate('');
     setInRemarks('');
@@ -1025,7 +1066,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       const curMfr = manufacturers.find((m) => m.id === inManufacturerId);
       if (!(curMfr?.suppliedCategories ?? []).includes(nextCatCode)) setInManufacturerId('');
     }
-    setInMtr('');
+    setInFilmRolls([{ rollNo: '', grossKg: '', coreKg: '', netKg: '', mtr: '' }]);
     setInMtrMode('MANUAL');
   }
 
@@ -1060,25 +1101,30 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   async function submitInward(e: React.FormEvent) {
     e.preventDefault();
     setBanner(null);
-    if (isFilmInward) {
-      const invalidIdx = inFilmRolls.findIndex((r) => !(Number(r.netKg) > 0));
-      if (invalidIdx !== -1) {
-        setBanner({ type: 'err', text: `Roll #${invalidIdx + 1}: Please enter Net Weight (> 0 kg).` });
-        return;
-      }
+    const invalidIdx = inFilmRolls.findIndex((r) => resolveDraftRowNetKg(r) <= 0);
+    if (invalidIdx !== -1) {
+      setBanner({
+        type: 'err',
+        text: `${inUnitMeta.singular} #${invalidIdx + 1}: Please enter Net Weight > 0 kg (or Gross Kg > Core Kg).`,
+      });
+      return;
     }
     setSubmitting(true);
     try {
-      const payloadRolls = isFilmInward
-        ? inFilmRolls.map((r) => {
-            const netKg = Number(r.netKg);
-            const mtr =
-              inEffectiveMtrMode === 'AUTO' && selectedInGmsPerMtr > 0
-                ? Number(((netKg * 1000) / selectedInGmsPerMtr).toFixed(2))
-                : Number(r.mtr) || 0;
-            return { rollNo: r.rollNo.trim(), netKg, mtr };
-          })
-        : undefined;
+      const payloadRolls = inFilmRolls.map((r) => {
+        const netKg = resolveDraftRowNetKg(r);
+        const mtr =
+          inEffectiveMtrMode === 'AUTO' && selectedInGmsPerMtr > 0
+            ? Number(((netKg * 1000) / selectedInGmsPerMtr).toFixed(2))
+            : Number(r.mtr) || 0;
+        return {
+          rollNo: r.rollNo.trim(),
+          grossKg: (r.grossKg ?? '').trim() !== '' ? Number(r.grossKg) : undefined,
+          coreKg: (r.coreKg ?? '').trim() !== '' ? Number(r.coreKg) : undefined,
+          netKg,
+          mtr,
+        };
+      });
 
       const res = await apiFetch<{
         unit: { rollNo: string; initialNetKg: string };
@@ -1091,12 +1137,9 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           vendorId: inVendorId || null,
           companyName: selectedInManufacturer?.name || '',
           challanNo: inChallan,
-          rollNo: isFilmInward ? '' : inRollNo,
-          grossKg: isFilmInward ? 0 : inGrossNum,
-          coreKg: isFilmInward ? 0 : inCoreNum,
           mtrMode: inEffectiveMtrMode,
-          mtr: isFilmInward ? filmInTotalMtr : inAutoMtrPreview,
-          nosCount: isFilmInward ? inFilmRolls.length : Number(inNos) || 1,
+          mtr: filmInTotalMtr,
+          nosCount: inFilmRolls.length,
           balanceRoll: true,
           ratePerKg: user.effectiveCanViewRates && inRate ? Number(inRate) : null,
           remarks: inRemarks,
@@ -1107,8 +1150,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
         type: 'ok',
         text:
           (res.count ?? 1) > 1
-            ? `Inward GRN Saved! ${res.count} Rolls bifurcated (${filmInTotalNet} kg Net total • first: ${res.unit.rollNo})`
-            : `Inward GRN Saved! Roll/Lot: ${res.unit.rollNo} (${res.unit.initialNetKg} kg Net)`,
+            ? `Inward GRN Saved! ${res.count} ${inUnitMeta.plural} created (${filmInTotalNet} kg Net total • first: ${res.unit.rollNo})`
+            : `Inward GRN Saved! ${inUnitMeta.singular}/Lot: ${res.unit.rollNo} (${res.unit.initialNetKg} kg Net)`,
       });
       resetInwardForm();
       await loadStockData();
@@ -1568,6 +1611,24 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               >
                 Filter
               </button>
+              <button
+                type="button"
+                onClick={() => setAiDocsOpen(true)}
+                className="h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-slate-500" />
+                AI Bills
+              </button>
+              {canInward && (
+                <button
+                  type="button"
+                  onClick={() => setAiInwardOpen(true)}
+                  className="h-8 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Upload Bill / PO (AI)
+                </button>
+              )}
             </div>
           </div>
 
@@ -1839,6 +1900,26 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             subtitle="Creates a tracked Roll/Drum/Lot StockUnit and appends an INWARD ledger record"
             badge="Store Receive"
             compact
+            rightAction={
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAiDocsOpen(true)}
+                  className="h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-500" />
+                  Stored AI Bills
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiInwardOpen(true)}
+                  className="h-8 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Upload Vendor Bill / PO (AI)
+                </button>
+              </div>
+            }
             onSubmit={submitInward}
           >
             <ErpFormSection step={1} compact title="Material & Receipt Details">
@@ -1923,8 +2004,15 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       if (user.effectiveCanViewRates && chosen?.attributes?.presentPrice) {
                         setInRate(String(chosen.attributes.presentPrice));
                       }
-                      if (chosen?.category.code === 'INK' && Number(chosen.attributes?.drumWtKg) > 0 && Number(inNos) > 0) {
-                        setInGross(String(Number((Number(chosen.attributes.drumWtKg) * Number(inNos)).toFixed(3))));
+                      const defPackWt = Number(chosen?.attributes?.drumWtKg || chosen?.attributes?.bagWtKg || 0);
+                      if (defPackWt > 0) {
+                        setInFilmRolls((prev) =>
+                          prev.map((r) =>
+                            resolveDraftRowNetKg(r) <= 0 && !(r.grossKg || '').trim()
+                              ? { ...r, netKg: String(defPackWt) }
+                              : r
+                          )
+                        );
                       }
                     }}
                   />
@@ -1940,13 +2028,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
                 <ErpField
                   label="Vendor / Supplier"
-                  className={
-                    isFilmInward
-                      ? user.effectiveCanViewRates
-                        ? 'lg:col-span-4'
-                        : 'lg:col-span-5'
-                      : 'lg:col-span-3'
-                  }
+                  className={user.effectiveCanViewRates ? 'lg:col-span-4' : 'lg:col-span-5'}
                   hint={
                     vendors.length > rmMatchedVendors.length ? (
                       <button
@@ -1980,13 +2062,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
                 <ErpField
                   label="Company / Mfd Brand"
-                  className={
-                    isFilmInward
-                      ? user.effectiveCanViewRates
-                        ? 'lg:col-span-3'
-                        : 'lg:col-span-4'
-                      : 'lg:col-span-3'
-                  }
+                  className={user.effectiveCanViewRates ? 'lg:col-span-3' : 'lg:col-span-4'}
                   hint={
                     manufacturers.length > rmMatchedManufacturers.length || inManufacturerId ? (
                       <span className="inline-flex items-center gap-2">
@@ -2033,22 +2109,13 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   />
                 </ErpField>
 
-                <ErpField
-                  label="Challan / Bill No"
-                  className={isFilmInward ? 'lg:col-span-3' : 'lg:col-span-3'}
-                >
+                <ErpField label="Challan / Bill No" className="lg:col-span-3">
                   <ErpInput type="text" value={inChallan} onChange={(e) => setInChallan(e.target.value)} placeholder="CH-1042" className="!h-9 !text-xs" />
                 </ErpField>
 
-                {isFilmInward ? (
-                  user.effectiveCanViewRates && (
-                    <ErpField label="Purchase Rate" className="lg:col-span-2">
-                      <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
-                    </ErpField>
-                  )
-                ) : (
-                  <ErpField label="Roll / Lot No" hint="Auto if blank" className="lg:col-span-3">
-                    <ErpInput type="text" value={inRollNo} onChange={(e) => setInRollNo(e.target.value)} placeholder="Auto: RL-YYYYMMDD-XXXX" className="uppercase font-mono !h-9 !text-xs" />
+                {user.effectiveCanViewRates && (
+                  <ErpField label="Purchase Rate" className="lg:col-span-2">
+                    <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
                   </ErpField>
                 )}
               </div>
@@ -2060,13 +2127,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               title={
                 isFilmInward
                   ? 'Plastic Film Roll Bifurcation (Net Weight & Length)'
-                  : inSupportsMtr
-                    ? 'Weight, Roll Length & Rate'
-                    : 'Weight, Quantity & Rate'
+                  : `${selectedInCat?.name || 'Material'} ${inUnitMeta.singular} Bifurcation (Enter ${inUnitMeta.plural} count to split rows)`
               }
               tinted
               rightSlot={
-                isFilmInward ? (
+                inSupportsMtr ? (
                   <div className="flex items-center gap-2">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
                       Mtr Mode{inCanAutoMtr ? ` (${selectedInGmsPerMtr} g/m)` : ''}:
@@ -2097,143 +2162,26 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   </div>
                 ) : (
                   <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
-                    Net Weight: {inNetPreview} kg {inEffectiveMtrMode === 'AUTO' ? `• Auto Mtr: ${inAutoMtrPreview} m` : ''}
+                    {inFilmRolls.length} {inFilmRolls.length === 1 ? inUnitMeta.singular : inUnitMeta.plural} • Net: {filmInTotalNet} kg
                   </span>
                 )
               }
             >
-              {isFilmInward ? (
-                <div className="space-y-2">
-                  <PlasticFilmRollsEditor
-                    rolls={inFilmRolls}
-                    onChange={setInFilmRolls}
-                    minRolls={1}
-                    gmsPerMtr={selectedInGmsPerMtr}
-                    autoCalcMtr={inEffectiveMtrMode === 'AUTO'}
-                    lockMtr={inEffectiveMtrMode === 'AUTO'}
-                    rollNoPrefix="RL"
-                  />
-                </div>
-              ) : (
-                <div
-                  className={`grid gap-2.5 items-start ${
-                    inShowMtrModeToggle
-                      ? user.effectiveCanViewRates
-                        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
-                        : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-                      : inSupportsMtr
-                        ? user.effectiveCanViewRates
-                          ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-                          : 'grid-cols-2 sm:grid-cols-4'
-                        : user.effectiveCanViewRates
-                          ? 'grid-cols-2 sm:grid-cols-4'
-                          : 'grid-cols-1 sm:grid-cols-3'
-                  }`}
-                >
-                  <ErpField label="Gross Weight" required>
-                    <ErpInput type="number" step="0.001" required placeholder="0.00" unit="Kg" value={inGross} onChange={(e) => setInGross(e.target.value)} className="!h-9 !text-xs" />
-                  </ErpField>
-                  <ErpField label="Core / Tare">
-                    <ErpInput type="number" step="0.001" placeholder="0.00" unit="Kg" value={inCore} onChange={(e) => setInCore(e.target.value)} className="!h-9 !text-xs" />
-                  </ErpField>
-
-                  {inShowMtrModeToggle && (
-                    <ErpField
-                      label="Mtr Mode"
-                      hint={
-                        inCanAutoMtr
-                          ? `${selectedInGmsPerMtr} g/m`
-                          : selectedInItem
-                            ? 'No Gms/Mtr'
-                            : 'Pick Film'
-                      }
-                    >
-                      <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg h-9">
-                        {(['AUTO', 'MANUAL'] as const).map((m) => {
-                          const isAutoDisabled = m === 'AUTO' && !inCanAutoMtr;
-                          const active = inEffectiveMtrMode === m;
-                          return (
-                            <button
-                              key={m}
-                              type="button"
-                              disabled={isAutoDisabled}
-                              onClick={() => handleInMtrModeChange(m)}
-                              title={
-                                isAutoDisabled
-                                  ? selectedInItem
-                                    ? 'Auto requires Gms / Mtr on this item in Master Products'
-                                    : 'Select a Film item with Gms / Mtr first'
-                                  : m === 'AUTO'
-                                    ? `Auto-calculate meters from Net Kg (${selectedInGmsPerMtr} g/m)`
-                                    : 'Enter roll meters manually from supplier sticker/challan'
-                              }
-                              className={`rounded-md text-xs font-semibold transition-colors ${
-                                active
-                                  ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
-                                  : isAutoDisabled
-                                    ? 'text-slate-400 cursor-not-allowed'
-                                    : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                              }`}
-                            >
-                              {m}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </ErpField>
+              <div className="space-y-2">
+                <PlasticFilmRollsEditor
+                  categoryCode={inCatCode}
+                  rolls={inFilmRolls}
+                  onChange={setInFilmRolls}
+                  minRolls={1}
+                  gmsPerMtr={selectedInGmsPerMtr}
+                  autoCalcMtr={inEffectiveMtrMode === 'AUTO'}
+                  lockMtr={inEffectiveMtrMode === 'AUTO'}
+                  defaultUnitWeightKg={Number(
+                    selectedInItem?.attributes?.drumWtKg || selectedInItem?.attributes?.bagWtKg || 0
                   )}
-
-                  {inSupportsMtr && (
-                    <ErpField
-                      label="Roll Length"
-                      hint={inEffectiveMtrMode === 'AUTO' ? 'Auto from Net Kg' : 'Optional'}
-                    >
-                      <ErpInput
-                        type="number"
-                        step="0.01"
-                        unit="Mtr"
-                        disabled={inEffectiveMtrMode === 'AUTO'}
-                        placeholder="0"
-                        value={inEffectiveMtrMode === 'AUTO' ? String(inAutoMtrPreview) : inMtr}
-                        onChange={(e) => setInMtr(e.target.value)}
-                        className="!h-9 !text-xs"
-                      />
-                    </ErpField>
-                  )}
-
-                  <ErpField
-                    label={inCountMeta.label}
-                    hint={
-                      inCatCode === 'INK' && Number(selectedInItem?.attributes?.drumWtKg) > 0
-                        ? `Pack: ${selectedInItem?.attributes?.drumWtKg} kg/drum`
-                        : inCatCode === 'PLASTIC_GRANULES' && Number(selectedInItem?.attributes?.bagWtKg) > 0
-                          ? `Pack: ${selectedInItem?.attributes?.bagWtKg} kg/bag`
-                          : undefined
-                    }
-                  >
-                    <ErpInput
-                      type="number"
-                      unit={inCountMeta.unit}
-                      value={inNos}
-                      className="!h-9 !text-xs"
-                      onChange={(e) => {
-                        const nextNos = e.target.value;
-                        setInNos(nextNos);
-                        const drumWt = Number(selectedInItem?.attributes?.drumWtKg || 0);
-                        if (inCatCode === 'INK' && drumWt > 0 && Number(nextNos) > 0) {
-                          setInGross(String(Number((drumWt * Number(nextNos)).toFixed(3))));
-                        }
-                      }}
-                    />
-                  </ErpField>
-
-                  {user.effectiveCanViewRates && (
-                    <ErpField label="Purchase Rate">
-                      <ErpInput type="number" step="0.01" placeholder="0.00" unit="₹/Kg" value={inRate} onChange={(e) => setInRate(e.target.value)} className="!h-9 !text-xs" />
-                    </ErpField>
-                  )}
-                </div>
-              )}
+                  rollNoPrefix="RL"
+                />
+              </div>
 
               <div className="pt-0.5">
                 <ErpInput
@@ -2271,11 +2219,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             <ErpFormSection
               step={1}
               compact
-              title="Material & Available Rolls"
+              title={`Material & Available ${outUnitMeta.plural}`}
               rightSlot={
                 outItemId && (
                   <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-mono font-bold">
-                    Available: {outTotalAvailKg} kg{outTotalAvailMtr > 0 ? ` • ${outTotalAvailMtr} m` : ''} ({outItemUnits.length} roll{outItemUnits.length === 1 ? '' : 's'})
+                    Available: {outTotalAvailKg} kg{outTotalAvailMtr > 0 ? ` • ${outTotalAvailMtr} m` : ''} ({outItemUnits.length}{' '}
+                    {outItemUnits.length === 1 ? outUnitMeta.singular.toLowerCase() : outUnitMeta.plural.toLowerCase()})
                   </span>
                 )
               }
@@ -2373,17 +2322,17 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-slate-800">
-                        Available Rolls ({outItemUnits.length})
+                        Available {outUnitMeta.plural} ({outItemUnits.length})
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-semibold text-slate-500">Issue Rolls:</span>
+                        <span className="text-[11px] font-semibold text-slate-500">Issue {outUnitMeta.plural}:</span>
                         <input
                           type="number"
                           min={0}
                           max={outItemUnits.length}
                           value={outSelectedLines.length}
                           onChange={(e) => selectOutwardRollCount(e.target.value)}
-                          title="Enter how many rolls to auto-select from top (FIFO)"
+                          title={`Enter how many ${outUnitMeta.plural.toLowerCase()} to auto-select from top (FIFO)`}
                           className="w-16 h-7 px-2 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800 text-center"
                         />
                         <button
@@ -2416,14 +2365,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   </div>
 
                   {outItemUnits.length === 0 ? (
-                    <div className="text-xs text-slate-500 py-3 text-center">No active rolls available for this item.</div>
+                    <div className="text-xs text-slate-500 py-3 text-center">No active {outUnitMeta.plural.toLowerCase()} available for this item.</div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-500">
                           <tr>
                             <th className="py-1.5 px-2.5 w-8">Pick</th>
-                            <th className="py-1.5 px-2.5">Roll / Lot No</th>
+                            <th className="py-1.5 px-2.5">{outUnitMeta.singular} / Lot No</th>
                             <th className="py-1.5 px-2.5 text-right">Available</th>
                             <th className="py-1.5 px-2.5">Issue Weight (Kg)</th>
                             {outSupportsMtr && <th className="py-1.5 px-2.5">Issue Length (Mtr)</th>}
@@ -2477,7 +2426,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                 </td>
                                 <td className="py-1.5 px-2.5">
                                   {checked ? (
-                                    outSupportsMtr ? (
+                                    outSupportsMtr || Number(u.remainingNos) <= 1 ? (
                                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100/80 border border-amber-300/80 text-amber-950 font-mono font-bold text-xs whitespace-nowrap">
                                         {availKg.toLocaleString()} kg
                                       </span>
@@ -2571,7 +2520,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
             <ErpFormFooter
               submitLabel={
                 outSelectedLines.length > 1
-                  ? `Confirm Outward (${outSelectedLines.length} Rolls • ${outTotalIssueKg} kg)`
+                  ? `Confirm Outward (${outSelectedLines.length} ${outUnitMeta.plural} • ${outTotalIssueKg} kg)`
                   : 'Confirm Outward Issue'
               }
               submitColor="amber"
@@ -3294,6 +3243,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               <button onClick={loadLedger} className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
                 Filter
               </button>
+              <button
+                type="button"
+                onClick={() => setAiDocsOpen(true)}
+                className="h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-slate-500" />
+                AI Bills
+              </button>
             </div>
           </div>
 
@@ -3343,7 +3300,20 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                 PO: {l.stockUnit.poReceipts[0].poItem.descriptionOverride}
                               </div>
                             )}
-                          <div className="text-[11px] font-mono text-indigo-600">{l.stockUnit?.rollNo || '—'}</div>
+                          <div className="text-[11px] font-mono text-indigo-600 flex items-center gap-1.5 flex-wrap">
+                            <span>{l.stockUnit?.rollNo || '—'}</span>
+                            {l.stockUnit?.inwardDocument && (
+                              <button
+                                type="button"
+                                onClick={() => void openLedgerBillFile(l.stockUnit!.inwardDocument!.id)}
+                                title={`View Archived Vendor Bill (${l.stockUnit.inwardDocument.fileName})`}
+                                className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-sans text-[10px] font-semibold hover:bg-emerald-100 inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <FileText className="w-2.5 h-2.5" />
+                                Bill
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${delta >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
                           {delta >= 0 ? `+${delta}` : delta} kg
@@ -3366,6 +3336,21 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           </ErpTableCard>
         </div>
       )}
+
+      <AiVendorInwardModal
+        open={aiInwardOpen}
+        user={user}
+        allItems={allItems}
+        vendors={vendors}
+        manufacturers={manufacturers}
+        onClose={() => setAiInwardOpen(false)}
+        onSaved={(res) => void handleAiVendorSaved(res)}
+      />
+      <AiVendorDocsModal
+        open={aiDocsOpen}
+        canViewRates={user.effectiveCanViewRates}
+        onClose={() => setAiDocsOpen(false)}
+      />
     </div>
   );
 }

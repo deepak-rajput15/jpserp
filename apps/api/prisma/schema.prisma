@@ -186,6 +186,7 @@ model User {
   ticketComments          TicketComment[]
   uploadedCustomerOrders  CustomerOrder[]        @relation("CustomerOrderUploader")
   verifiedCustomerOrders  CustomerOrder[]        @relation("CustomerOrderVerifier")
+  vendorInwardDocuments   VendorInwardDocument[] @relation("VendorInwardUploader")
   aiExtractionLogs        AiExtractionLog[]
 
   @@index([tier, departmentId])
@@ -232,6 +233,7 @@ model Item {
   dispatchItems      DispatchChallanItem[]
   customerOrderItems CustomerOrderItem[]
   customerMappings   CustomerItemMapping[]
+  vendorItemMappings VendorItemMapping[]
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
 
@@ -281,8 +283,10 @@ model Party {
   purchaseOrders   PurchaseOrder[]
   bagRuns          BagConversionRun[]
   dispatches       DispatchChallan[]
-  customerOrders   CustomerOrder[]
-  customerMappings CustomerItemMapping[]
+  customerOrders     CustomerOrder[]
+  customerMappings   CustomerItemMapping[]
+  vendorInwardDocs   VendorInwardDocument[]
+  vendorItemMappings VendorItemMapping[]
   createdAt    DateTime         @default(now()) @map("created_at")
   updatedAt   DateTime         @updatedAt @map("updated_at")
 
@@ -371,6 +375,8 @@ model StockUnit {
   mtrMode        String          @default("MANUAL") @map("mtr_mode")
   balanceRoll    Boolean         @default(true) @map("balance_roll")
   ratePerKg      Decimal?        @db.Decimal(12, 2) @map("rate_per_kg")
+  inwardDocumentId String?       @map("inward_document_id")
+  inwardDocument VendorInwardDocument? @relation(fields: [inwardDocumentId], references: [id], onDelete: SetNull)
   status         StockUnitStatus @default(IN_STOCK)
   isOpening      Boolean         @default(false) @map("is_opening")
   ledgerEntries     StockLedger[]
@@ -566,6 +572,7 @@ model PurchaseOrder {
   sentAt               DateTime?              @map("sent_at")
   items                PurchaseOrderItem[]
   receipts             PurchaseOrderReceipt[]
+  vendorInwardDocs     VendorInwardDocument[]
   createdAt            DateTime               @default(now()) @map("created_at")
   updatedAt            DateTime               @updatedAt @map("updated_at")
 
@@ -874,10 +881,13 @@ model CustomerItemMapping {
 
 model AiExtractionLog {
   id                String         @id @default(uuid())
+  flowType          String         @default("CUSTOMER_PO") @map("flow_type")
   userId            String?        @map("user_id")
   user              User?          @relation(fields: [userId], references: [id])
   customerOrderId   String?        @map("customer_order_id")
   customerOrder     CustomerOrder? @relation(fields: [customerOrderId], references: [id], onDelete: SetNull)
+  vendorInwardDocumentId String?   @map("vendor_inward_document_id")
+  vendorInwardDocument VendorInwardDocument? @relation(fields: [vendorInwardDocumentId], references: [id], onDelete: SetNull)
   fileName          String         @map("file_name")
   mimeType          String         @map("mime_type")
   fileSizeBytes     Int            @default(0) @map("file_size_bytes")
@@ -902,6 +912,64 @@ model AiExtractionLog {
   createdAt         DateTime       @default(now()) @map("created_at")
 
   @@index([createdAt])
+  @@index([flowType, createdAt])
   @@index([aiMode, createdAt])
   @@map("ai_extraction_logs")
+}
+
+// ---- MODULE 8: AI VENDOR RM INWARD BILLS & ALIAS MAPPINGS ----
+
+model VendorInwardDocument {
+  id               String             @id @default(uuid())
+  invoiceNumber    String?            @map("invoice_number")
+  invoiceDate      DateTime?          @map("invoice_date")
+  inwardDate       DateTime           @default(now()) @map("inward_date")
+  vendorId         String?            @map("vendor_id")
+  vendor           Party?             @relation(fields: [vendorId], references: [id])
+  vendorNameRaw    String?            @map("vendor_name_raw")
+  vendorGstin      String?            @map("vendor_gstin")
+  manufacturerName String?            @map("manufacturer_name")
+  vehicleNo        String?            @map("vehicle_no")
+  ewayBillNo       String?            @map("eway_bill_no")
+  linkedPoId       String?            @map("linked_po_id")
+  linkedPo         PurchaseOrder?     @relation(fields: [linkedPoId], references: [id], onDelete: SetNull)
+  freightAmount    Decimal            @default(0) @db.Decimal(12, 2) @map("freight_amount")
+  grandTotal       Decimal            @default(0) @db.Decimal(14, 2) @map("grand_total")
+  fileName         String             @map("file_name")
+  mimeType         String             @map("mime_type")
+  sizeBytes        Int                @map("size_bytes")
+  fileData         Bytes              @map("file_data")
+  pageCount        Int                @default(1) @map("page_count")
+  pagesSent        Int[]              @default([]) @map("pages_sent")
+  aiModel          String?            @map("ai_model")
+  aiMode           String?            @map("ai_mode")
+  aiConfidence     Decimal?           @db.Decimal(4, 3) @map("ai_confidence")
+  aiWarnings       String[]           @default([]) @map("ai_warnings")
+  aiExtractedRaw   Json?              @map("ai_extracted_raw")
+  uploadedById     String?            @map("uploaded_by_id")
+  uploadedBy       User?              @relation("VendorInwardUploader", fields: [uploadedById], references: [id])
+  stockUnits       StockUnit[]
+  extractionLogs   AiExtractionLog[]
+  createdAt        DateTime           @default(now()) @map("created_at")
+
+  @@index([vendorId, invoiceNumber])
+  @@index([inwardDate])
+  @@map("vendor_inward_documents")
+}
+
+model VendorItemMapping {
+  id                String   @id @default(uuid())
+  vendorId          String   @map("vendor_id")
+  vendor            Party    @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  vendorItemKey     String   @map("vendor_item_key")
+  vendorItemSample  String?  @map("vendor_item_sample")
+  itemId            String   @map("item_id")
+  item              Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  defaultPackSizeKg Decimal? @db.Decimal(10, 3) @map("default_pack_size_kg")
+  defaultMfdBrand   String?  @map("default_mfd_brand")
+  lastRate          Decimal? @db.Decimal(12, 4) @map("last_rate")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@unique([vendorId, vendorItemKey])
+  @@map("vendor_item_mappings")
 }
