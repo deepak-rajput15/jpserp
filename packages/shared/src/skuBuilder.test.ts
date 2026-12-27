@@ -28,6 +28,7 @@ import {
   suggestPartyCode,
 } from './customerPo.js';
 import {
+  buildStockReportCsvRows,
   computeVendorInvoiceMathAudit,
   distributeWeightAcrossUnits,
   normalizeVendorItemKey,
@@ -301,5 +302,93 @@ describe('Module 8 AI Vendor Inward Helpers', () => {
       coreKg: 0,
       netKg: 180,
     });
+  });
+
+  it('exports stock report rolls & drums into separate numbered CSV headings and columns', () => {
+    const matrix = buildStockReportCsvRows({
+      periodLabel: 'Monthly Stock Report — December 2026',
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+      includeRates: false,
+      rows: [
+        {
+          keyNumber: 1,
+          categoryName: 'Plastic Film',
+          skuCode: 'PLAS-850',
+          displayName: '850 X 12 PET',
+          openingKg: 750,
+          inwardKg: 0,
+          productionInKg: 0,
+          outwardKg: 0,
+          productionConsumeKg: 0,
+          closingKg: 750,
+          openingMtr: 28835.07,
+          closingMtr: 28835.07,
+          openingNos: 3,
+          closingNos: 3,
+          openingLocked: false,
+          closingRolls: [
+            { rollNo: 'R1', remainingNetKg: 100, remainingMtr: 3844.68, remainingNos: 1 },
+            { rollNo: 'R2', remainingNetKg: 250, remainingMtr: 9611.69, remainingNos: 1 },
+            { rollNo: 'R3', remainingNetKg: 400, remainingMtr: 15378.7, remainingNos: 1 },
+          ],
+        },
+        {
+          keyNumber: 2,
+          categoryName: 'Ink',
+          skuCode: 'INK-BLK',
+          displayName: 'BLACK 1000',
+          openingKg: 60,
+          inwardKg: 0,
+          productionInKg: 0,
+          outwardKg: 0,
+          productionConsumeKg: 0,
+          closingKg: 60,
+          openingMtr: 0,
+          closingMtr: 0,
+          openingNos: 3,
+          closingNos: 3,
+          openingLocked: false,
+          closingRolls: [{ rollNo: 'OP-INK-1', remainingNetKg: 60, remainingMtr: 0, remainingNos: 3 }],
+        },
+      ],
+      summary: {
+        itemCount: 2,
+        totalOpeningKg: 810,
+        totalInwardKg: 0,
+        totalProductionInKg: 0,
+        totalOutwardKg: 0,
+        totalProductionConsumeKg: 0,
+        totalClosingKg: 810,
+        totalOpeningMtr: 28835.07,
+        totalClosingMtr: 28835.07,
+        totalOpeningNos: 6,
+        totalClosingNos: 6,
+        totalClosingValueInr: null,
+      },
+    });
+
+    const header = matrix[1];
+    assert.equal(header.includes('Balance Return (+Kg)'), true);
+    assert.equal(header.includes('Prod Use (-Kg)'), true);
+    assert.equal(header.includes('Roll / Drum Details'), false);
+    assert.equal(header.includes('Roll/Drum 1 No'), true);
+    assert.equal(header.includes('Roll/Drum 1 Net (Kg)'), true);
+    assert.equal(header.includes('Roll/Drum 1 Mtr / Nos'), true);
+    assert.equal(header.includes('Roll/Drum 3 No'), true);
+    assert.equal(header.includes('Roll/Drum 3 Net (Kg)'), true);
+
+    const filmRow = matrix[2];
+    const inkRow = matrix[3];
+    const totalRow = matrix[4];
+    const idx1 = header.indexOf('Roll/Drum 1 No');
+    assert.deepEqual(filmRow.slice(idx1, idx1 + 9), [
+      'R1', 100, '3844.68 m',
+      'R2', 250, '9611.69 m',
+      'R3', 400, '15378.7 m',
+    ]);
+    assert.deepEqual(inkRow.slice(idx1, idx1 + 6), ['OP-INK-1', 60, '3 nos', '', '', '']);
+    assert.equal(totalRow[header.indexOf('Roll/Drum 1 Net (Kg)')], 160);
+    assert.equal(totalRow[header.indexOf('Roll/Drum 3 Net (Kg)')], 400);
   });
 });

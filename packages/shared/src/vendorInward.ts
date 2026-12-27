@@ -156,6 +156,167 @@ export function distributeWeightAcrossUnits(
   return Array.from({ length: n }, () => 0);
 }
 
+export interface StockReportExportUnit {
+  rollNo: string;
+  remainingNetKg: number | string;
+  remainingMtr?: number | string | null;
+  remainingNos?: number | null;
+}
+
+export interface StockReportExportRow {
+  keyNumber: number;
+  categoryName: string;
+  skuCode: string;
+  displayName: string;
+  openingKg: number;
+  inwardKg: number;
+  productionInKg: number;
+  outwardKg: number;
+  productionConsumeKg: number;
+  closingKg: number;
+  openingMtr: number;
+  closingMtr: number;
+  openingNos: number;
+  closingNos: number;
+  openingLocked: boolean;
+  avgRatePerKg?: number | null;
+  closingValueInr?: number | null;
+  closingRolls?: ReadonlyArray<StockReportExportUnit>;
+}
+
+/**
+ * Builds tabular CSV rows for Stock Reports with separate numbered Roll/Drum headings and columns.
+ */
+export function buildStockReportCsvRows(params: {
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  rows: ReadonlyArray<StockReportExportRow>;
+  summary: {
+    itemCount: number;
+    totalOpeningKg: number;
+    totalInwardKg: number;
+    totalProductionInKg: number;
+    totalOutwardKg: number;
+    totalProductionConsumeKg: number;
+    totalClosingKg: number;
+    totalOpeningMtr: number;
+    totalClosingMtr: number;
+    totalOpeningNos: number;
+    totalClosingNos: number;
+    totalClosingValueInr: number | null;
+  };
+  includeRates: boolean;
+}): Array<Array<string | number>> {
+  const { periodLabel, startDate, endDate, rows, summary, includeRates } = params;
+  const maxUnits = Math.min(
+    100,
+    rows.reduce((mx, r) => Math.max(mx, r.closingRolls?.length ?? 0), 0)
+  );
+
+  const rollHeaders: string[] = [];
+  for (let i = 1; i <= maxUnits; i += 1) {
+    rollHeaders.push(
+      `Roll/Drum ${i} No`,
+      `Roll/Drum ${i} Net (Kg)`,
+      `Roll/Drum ${i} Mtr / Nos`
+    );
+  }
+
+  const headers: Array<string | number> = [
+    'KEY #',
+    'Category',
+    'SKU Code',
+    'Specification / Item',
+    'Opening Stock (Kg)',
+    'Purchase Inward (+Kg)',
+    'Balance Return (+Kg)',
+    'Store / Dispatch Outward (-Kg)',
+    'Prod Use (-Kg)',
+    'Closing Stock (Kg)',
+    'Opening (Mtr)',
+    'Closing (Mtr)',
+    'Opening (Nos/Rolls)',
+    'Closing (Nos/Rolls/Drums)',
+    'Opening Locked',
+    ...(includeRates ? ['Avg Rate (INR/Kg)', 'Closing Value (INR)'] : []),
+    ...rollHeaders,
+  ];
+
+  const dataRows: Array<Array<string | number>> = rows.map((r) => {
+    const rollCells: Array<string | number> = [];
+    for (let idx = 0; idx < maxUnits; idx += 1) {
+      const u = r.closingRolls?.[idx];
+      if (!u) {
+        rollCells.push('', '', '');
+      } else {
+        const mtrVal = Number(u.remainingMtr || 0);
+        const nosVal = Number(u.remainingNos || 0);
+        const mtrOrNos =
+          mtrVal > 0 ? `${mtrVal} m` : nosVal > 0 ? `${nosVal} nos` : '';
+        rollCells.push(u.rollNo, round2(Number(u.remainingNetKg) || 0), mtrOrNos);
+      }
+    }
+
+    return [
+      r.keyNumber,
+      r.categoryName,
+      r.skuCode,
+      r.displayName,
+      r.openingKg,
+      r.inwardKg,
+      r.productionInKg,
+      r.outwardKg,
+      r.productionConsumeKg,
+      r.closingKg,
+      r.openingMtr,
+      r.closingMtr,
+      r.openingNos,
+      r.closingNos,
+      r.openingLocked ? 'YES' : 'NO',
+      ...(includeRates ? [r.avgRatePerKg ?? '', r.closingValueInr ?? ''] : []),
+      ...rollCells,
+    ];
+  });
+
+  const rollTotalCells: Array<string | number> = [];
+  for (let idx = 0; idx < maxUnits; idx += 1) {
+    const colSum = Number(
+      rows
+        .reduce((sum, r) => sum + (Number(r.closingRolls?.[idx]?.remainingNetKg) || 0), 0)
+        .toFixed(3)
+    );
+    rollTotalCells.push('', colSum > 0 ? colSum : '', '');
+  }
+
+  const totalRow: Array<string | number> = [
+    '',
+    'TOTAL',
+    `${summary.itemCount} items`,
+    '',
+    summary.totalOpeningKg,
+    summary.totalInwardKg,
+    summary.totalProductionInKg,
+    summary.totalOutwardKg,
+    summary.totalProductionConsumeKg,
+    summary.totalClosingKg,
+    summary.totalOpeningMtr,
+    summary.totalClosingMtr,
+    summary.totalOpeningNos,
+    summary.totalClosingNos,
+    '',
+    ...(includeRates ? ['', summary.totalClosingValueInr ?? ''] : []),
+    ...rollTotalCells,
+  ];
+
+  return [
+    [`JPS Cloud ERP — ${periodLabel}`, `Range: ${startDate} to ${endDate}`],
+    headers,
+    ...dataRows,
+    totalRow,
+  ];
+}
+
 export function computeVendorInvoiceMathAudit(
   items: ReadonlyArray<{
     sNo: number;

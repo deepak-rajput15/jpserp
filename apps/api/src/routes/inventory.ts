@@ -9,8 +9,16 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { deleteStockLedgerEntry } from '../lib/ledgerDelete.js';
 import { generateStockReport, resolveReportPeriod } from '../lib/stockReport.js';
 import { replyWithRateMask, requireModule, requirePermission } from '../plugins/auth.js';
+
+function parseIsoDateRange(from?: string, to?: string) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  const fromDate = from && re.test(from.trim()) ? new Date(`${from.trim()}T00:00:00.000Z`) : null;
+  const toDate = to && re.test(to.trim()) ? new Date(`${to.trim()}T23:59:59.999Z`) : null;
+  return { fromDate, toDate };
+}
 
 export async function inventoryRoutes(app: FastifyInstance) {
   // 1. Live Stock Summary Matrix across items (Opening + Inward - Outward = Current Closing)
@@ -18,12 +26,21 @@ export async function inventoryRoutes(app: FastifyInstance) {
     '/api/v1/inventory/stock',
     { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule('STORE')] },
     async (request, reply) => {
-      const { categoryCode, group, q, onlyWithStock } = request.query as {
+      const { categoryCode, group, from, to, q, onlyWithStock } = request.query as {
         categoryCode?: string;
         group?: string;
+        from?: string;
+        to?: string;
         q?: string;
         onlyWithStock?: string;
       };
+
+      const { fromDate, toDate } = parseIsoDateRange(from, to);
+      const hasDateRange = Boolean(fromDate || toDate);
+      const slFromCond = fromDate ? Prisma.sql`AND sl.entry_date >= ${fromDate}` : Prisma.empty;
+      const slToCond = toDate ? Prisma.sql`AND sl.entry_date <= ${toDate}` : Prisma.empty;
+      const suFromCond = fromDate ? Prisma.sql`AND su.inward_date >= ${fromDate}` : Prisma.empty;
+      const suToCond = toDate ? Prisma.sql`AND su.inward_date <= ${toDate}` : Prisma.empty;
 
       const rows = await prisma.$queryRaw<
         Array<{
@@ -70,34 +87,41 @@ export async function inventoryRoutes(app: FastifyInstance) {
           c.name AS category_name,
           c.group::text AS category_group,
           c.key_number,
-          COALESCE(os.net_kg, 0)::text AS opening_net_kg,
+          ${
+            hasDateRange
+              ? Prisma.sql`COALESCE((
+                  SELECT SUM(su.initial_net_kg) FROM stock_units su
+                  WHERE su.item_id = i.id AND su.is_opening = true ${suFromCond} ${suToCond}
+                ), 0)::text`
+              : Prisma.sql`COALESCE(os.net_kg, 0)::text`
+          } AS opening_net_kg,
           COALESCE((
             SELECT SUM(sl.delta_net_kg) FROM stock_ledgers sl
-            WHERE sl.item_id = i.id AND sl.movement_type = 'INWARD'
+            WHERE sl.item_id = i.id AND sl.movement_type = 'INWARD' ${slFromCond} ${slToCond}
           ), 0)::text AS inward_net_kg,
           COALESCE((
             SELECT SUM(sl.delta_net_kg) FROM stock_ledgers sl
-            WHERE sl.item_id = i.id AND sl.movement_type = 'RETURN'
+            WHERE sl.item_id = i.id AND sl.movement_type = 'RETURN' ${slFromCond} ${slToCond}
           ), 0)::text AS return_net_kg,
           COALESCE((
             SELECT SUM(ABS(sl.delta_net_kg)) FROM stock_ledgers sl
-            WHERE sl.item_id = i.id AND sl.movement_type = 'OUTWARD_ISSUE'
+            WHERE sl.item_id = i.id AND sl.movement_type = 'OUTWARD_ISSUE' ${slFromCond} ${slToCond}
           ), 0)::text AS outward_net_kg,
           COALESCE((
             SELECT SUM(su.remaining_net_kg) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
           ), 0)::text AS current_net_kg,
           COALESCE((
             SELECT SUM(su.remaining_mtr) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
           ), 0)::text AS current_mtr,
           COALESCE((
             SELECT SUM(su.remaining_nos) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
           ), 0) AS current_nos,
           COALESCE((
             SELECT COUNT(*) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
           ), 0) AS active_units
         FROM items i
         JOIN categories c ON c.id = i.category_id
@@ -161,14 +185,17 @@ export async function inventoryRoutes(app: FastifyInstance) {
     '/api/v1/inventory/units',
     { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule(['STORE', 'PRODUCTION', 'DISPATCH'])] },
     async (request, reply) => {
-      const { categoryCode, itemId, status, q, limit } = request.query as {
+      const { categoryCode, itemId, status, from, to, q, limit } = request.query as {
         categoryCode?: string;
         itemId?: string;
         status?: 'ACTIVE' | 'ALL' | 'IN_STOCK' | 'PARTIAL' | 'CONSUMED';
+        from?: string;
+        to?: string;
         q?: string;
         limit?: string;
       };
 
+      const { fromDate, toDate } = parseIsoDateRange(from, to);
       const take = Math.min(Number(limit ?? 200) || 200, 2000);
       const search = q?.trim();
       const aliasItemIds = search
@@ -186,6 +213,14 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ...(itemId ? { itemId } : {}),
           ...(categoryCode && categoryCode !== 'ALL'
             ? { item: { category: { code: categoryCode } } }
+            : {}),
+          ...(fromDate || toDate
+            ? {
+                inwardDate: {
+                  ...(fromDate ? { gte: fromDate } : {}),
+                  ...(toDate ? { lte: toDate } : {}),
+                },
+              }
             : {}),
           ...(status === 'ALL'
             ? {}
@@ -1017,7 +1052,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     '/api/v1/inventory/ledger',
     { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule('STORE')] },
     async (request, reply) => {
-      const { movementType, categoryCode, departmentCode, q, limit } = request.query as {
+      const { movementType, categoryCode, departmentCode, from, to, q, limit } = request.query as {
         movementType?:
           | 'OPENING'
           | 'INWARD'
@@ -1029,9 +1064,22 @@ export async function inventoryRoutes(app: FastifyInstance) {
           | 'WASTAGE';
         categoryCode?: string;
         departmentCode?: string;
+        from?: string;
+        to?: string;
         q?: string;
         limit?: string;
       };
+
+      const { fromDate, toDate } = parseIsoDateRange(from, to);
+      const entryDateFilter =
+        fromDate || toDate
+          ? {
+              entryDate: {
+                ...(fromDate ? { gte: fromDate } : {}),
+                ...(toDate ? { lte: toDate } : {}),
+              },
+            }
+          : {};
 
       const take = Math.min(Number(limit ?? 150) || 150, 2000);
       const search = q?.trim();
@@ -1045,6 +1093,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ...(categoryCode && categoryCode !== 'ALL'
             ? { item: { category: { code: categoryCode } } }
             : {}),
+          ...entryDateFilter,
           ...(search
             ? {
                 OR: [
@@ -1066,6 +1115,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
               skuCode: true,
               displayName: true,
               aliases: true,
+              attributes: true,
               category: { select: { code: true, name: true } },
             },
           },
@@ -1099,6 +1149,30 @@ export async function inventoryRoutes(app: FastifyInstance) {
       });
 
       return replyWithRateMask(reply, request.user, { entries });
+    }
+  );
+
+  // 5b. Delete a Movement Ledger entry & reverse StockUnit / OpeningStock / running closing balances
+  app.delete(
+    '/api/v1/inventory/ledger/:id',
+    { preHandler: [app.authenticate, requirePermission('STOCK_ADJUST'), requireModule('STORE')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        return reply.status(400).send({ error: 'Invalid ledger entry ID' });
+      }
+
+      const res = await deleteStockLedgerEntry({
+        prismaClient: prisma,
+        ledgerId: id,
+        userTier: request.user.tier,
+        userId: request.user.userId,
+      });
+
+      if ('errorStatus' in res) {
+        return reply.status(res.errorStatus).send({ error: res.errorMsg });
+      }
+      return reply.send(res);
     }
   );
 

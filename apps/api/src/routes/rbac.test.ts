@@ -18,6 +18,7 @@ import { resolveReportPeriod } from '../lib/stockReport.js';
 import { generatePurchaseOrderPdf } from '../lib/poPdf.js';
 import { getMailStatus } from '../lib/mailer.js';
 import {
+  GEMINI_STRUCTURED_MODELS,
   detectWatermarkFlags,
   extractPoFromTextHeuristic,
   selectRelevantPdfPages,
@@ -26,6 +27,12 @@ import {
   extractVendorBillHeuristic,
   inferRmCategoryFromText,
 } from '../lib/vendorInwardExtractor.js';
+import {
+  computeRestoredUnitAfterOutward,
+  computeReversedOpeningStock,
+  computeRevertedUnitAfterReturn,
+  computeRunningLedgerUpdates,
+} from '../lib/ledgerDelete.js';
 
 describe('API Health & Auth Guard', () => {
   it('returns ok on /health', async () => {
@@ -1298,6 +1305,158 @@ describe('Module 7 AI Customer PO Intake & Guardrails', () => {
       ],
     });
     assert.equal(splitInwardGrossCoreValid.success, true);
+
+    await app.close();
+  });
+
+  it('validates Movement Ledger deletion RBAC, opening adjustment math, and running closing balance recalculation', async () => {
+    // 1. Opening Stock reversal math
+    const nextOs = computeReversedOpeningStock(
+      { grossKg: 750, coreKg: 0, netKg: 750, mtr: 28835.07, nosRolls: 3 },
+      { grossKg: 250, coreKg: 0, deltaNetKg: 250, deltaMtr: 9611.69, deltaNos: 1 }
+    );
+    assert.deepEqual(nextOs, {
+      grossKg: 500,
+      coreKg: 0,
+      netKg: 500,
+      mtr: 19223.38,
+      nosRolls: 2,
+    });
+
+    // Clamps cleanly at 0 when seeded EXCEL_SEED row has nosRolls=0 but deltaNos=1
+    const clampedOs = computeReversedOpeningStock(
+      { grossKg: 148.5, coreKg: 2, netKg: 146.5, mtr: 3143, nosRolls: 0 },
+      { grossKg: 148.5, coreKg: 2, deltaNetKg: 146.5, deltaMtr: 3143, deltaNos: 1 }
+    );
+    assert.deepEqual(clampedOs, { grossKg: 0, coreKg: 0, netKg: 0, mtr: 0, nosRolls: 0 });
+
+    // 2. Return & Outward rollback guards
+    const revertRet = computeRevertedUnitAfterReturn(
+      {
+        rollNo: '0PR1',
+        initialNetKg: 100,
+        remainingNetKg: 20,
+        initialMtr: 5878.89,
+        remainingMtr: 1175.78,
+        initialNos: 1,
+        remainingNos: 1,
+      },
+      { deltaNetKg: 20, deltaMtr: 1175.78, deltaNos: 1 }
+    );
+    assert.equal(revertRet.ok, true);
+    if (revertRet.ok) {
+      assert.equal(revertRet.next.remainingNetKg, 0);
+      assert.equal(revertRet.next.remainingNos, 0);
+      assert.equal(revertRet.next.status, 'CONSUMED');
+    }
+
+    const blockedOutward = computeRestoredUnitAfterOutward(
+      {
+        rollNo: '0PR1',
+        initialNetKg: 100,
+        remainingNetKg: 20,
+        initialMtr: 5878.89,
+        remainingMtr: 1175.78,
+        initialNos: 1,
+        remainingNos: 1,
+      },
+      { deltaNetKg: -100, deltaMtr: -5878.89, deltaNos: -1 }
+    );
+    assert.equal(blockedOutward.ok, false);
+
+    const restoredOutward = computeRestoredUnitAfterOutward(
+      {
+        rollNo: '0PR1',
+        initialNetKg: 100,
+        remainingNetKg: 0,
+        initialMtr: 0,
+        remainingMtr: 0,
+        initialNos: 1,
+        remainingNos: 0,
+      },
+      { deltaNetKg: -100, deltaMtr: -5878.89, deltaNos: -1 }
+    );
+    assert.equal(restoredOutward.ok, true);
+    if (restoredOutward.ok) {
+      assert.equal(restoredOutward.next.remainingNetKg, 100);
+      assert.equal(restoredOutward.next.remainingNos, 1);
+      assert.equal(restoredOutward.next.status, 'IN_STOCK');
+    }
+
+    // 3. Running closing balance recalculation after removing R1 (100 kg)
+    const updates = computeRunningLedgerUpdates([
+      {
+        id: 'l2',
+        movementType: 'OPENING',
+        stockUnitId: 'u2',
+        deltaNetKg: 250,
+        deltaMtr: 9611.69,
+        deltaNos: 1,
+        closingNetKg: 350,
+        closingMtr: 13456.37,
+        closingNos: 2,
+      },
+      {
+        id: 'l3',
+        movementType: 'OPENING',
+        stockUnitId: 'u3',
+        deltaNetKg: 400,
+        deltaMtr: 15378.7,
+        deltaNos: 1,
+        closingNetKg: 750,
+        closingMtr: 28835.07,
+        closingNos: 3,
+      },
+    ]);
+    assert.deepEqual(updates, [
+      { id: 'l2', closingNetKg: 250, closingMtr: 9611.69, closingNos: 1 },
+      { id: 'l3', closingNetKg: 650, closingMtr: 24990.39, closingNos: 2 },
+    ]);
+
+    // 4. HTTP RBAC + param guards on DELETE /api/v1/inventory/ledger/:id
+    const app = await buildApp();
+    const unauth = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/inventory/ledger/11111111-1111-4111-8111-111111111111',
+    });
+    assert.equal(unauth.statusCode, 401);
+
+    const storeTier3Token = app.jwt.sign({
+      userId: 'u3',
+      empCode: 'OPR001',
+      name: 'Store Operator',
+      tier: 'TIER_3',
+      departmentId: 'd1',
+      departmentCode: 'STORE',
+      canViewRates: false,
+    });
+    const forbiddenRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/inventory/ledger/11111111-1111-4111-8111-111111111111',
+      headers: { authorization: `Bearer ${storeTier3Token}` },
+    });
+    assert.equal(forbiddenRes.statusCode, 403);
+
+    const tier1Token = app.jwt.sign({
+      userId: 'u1',
+      empCode: 'OWN001',
+      name: 'Owner',
+      tier: 'TIER_1',
+      departmentId: 'd1',
+      departmentCode: 'ACCOUNTS_ADMIN',
+      canViewRates: true,
+    });
+    const badIdRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/inventory/ledger/not-a-uuid',
+      headers: { authorization: `Bearer ${tier1Token}` },
+    });
+    assert.equal(badIdRes.statusCode, 400);
+
+    const models: string[] = GEMINI_STRUCTURED_MODELS.map((m) => m.model);
+    assert.equal(models.includes('gemini-2.5-flash-lite'), false);
+    assert.equal(models.includes('gemini-3.5-flash-lite'), true);
+    assert.equal(models.includes('gemini-2.5-flash'), true);
 
     await app.close();
   });

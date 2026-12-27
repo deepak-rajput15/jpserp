@@ -532,6 +532,13 @@ CRITICAL EXTRACTION RULES:
 4. UNCERTAINTY:
    - If text is blurry, cut off, handwritten, or ambiguous, still give your best reading AND list those field names in uncertainFields with lower confidence (<0.8).`;
 
+export const GEMINI_STRUCTURED_MODELS = [
+  { model: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', timeoutMs: 32000, supportsThinkingBudget: true },
+  { model: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', timeoutMs: 28000, supportsThinkingBudget: false },
+  { model: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', timeoutMs: 28000, supportsThinkingBudget: false },
+  { model: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview', timeoutMs: 32000, supportsThinkingBudget: true },
+] as const;
+
 export async function callGeminiStructuredContent<T>(params: {
   apiKey: string;
   payloadBuffer: Buffer;
@@ -555,18 +562,15 @@ export async function callGeminiStructuredContent<T>(params: {
     { text: params.promptText },
   ];
 
-  const attemptModels = [
-    { model: 'gemini-2.5-flash', timeoutMs: 32000 },
-    { model: 'gemini-2.5-flash-lite', timeoutMs: 25000 },
-  ];
-  let lastErr: Error | null = null;
+  const attemptModels = GEMINI_STRUCTURED_MODELS;
+  const attemptErrors: string[] = [];
   let response: Response | null = null;
-  let modelUsed = 'gemini-2.5-flash';
+  let modelUsed: string = attemptModels[0].model;
   const maxAttempts = attemptModels.length;
 
   for (let idx = 0; idx < maxAttempts; idx++) {
     const attempt = idx + 1;
-    const { model: modelName, timeoutMs } = attemptModels[idx];
+    const { model: modelName, label, timeoutMs, supportsThinkingBudget } = attemptModels[idx];
     modelUsed = modelName;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
       params.apiKey
@@ -577,7 +581,7 @@ export async function callGeminiStructuredContent<T>(params: {
       responseMimeType: 'application/json',
       responseSchema: params.responseSchema,
     };
-    if (modelName === 'gemini-2.5-flash') {
+    if (supportsThinkingBudget) {
       genConfig.thinkingConfig = {
         thinkingBudget: params.thinkingBudget ?? 0,
       };
@@ -592,8 +596,8 @@ export async function callGeminiStructuredContent<T>(params: {
       attempt,
       maxAttempts,
       attempt === 1
-        ? 'Gemini 2.5 Flash reading invoice table, handwritten Mfd Brand & Gate Stamp...'
-        : 'Primary model busy/slow — switching to backup model Gemini 2.5 Flash-Lite (attempt 2/2)...'
+        ? `${label} reading document table, GSTIN & line specs...`
+        : `Primary model busy — switching to backup model ${label} (attempt ${attempt}/${maxAttempts})...`
     );
 
     try {
@@ -608,30 +612,30 @@ export async function callGeminiStructuredContent<T>(params: {
         break;
       }
       const errText = await res.text();
-      lastErr = new Error(`Gemini ${modelName} HTTP ${res.status}: ${errText.slice(0, 180)}`);
-      if (![404, 429, 500, 502, 503, 504].includes(res.status) || attempt === maxAttempts) {
-        throw lastErr;
+      const shortErr = `${modelName} HTTP ${res.status}: ${errText.replace(/\s+/g, ' ').slice(0, 140)}`;
+      attemptErrors.push(shortErr);
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(shortErr);
+      }
+      if (![400, 404, 408, 429, 500, 502, 503, 504].includes(res.status) || attempt === maxAttempts) {
+        throw new Error(attemptErrors.join(' | '));
       }
     } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
-      const msg = lastErr.message.toLowerCase();
-      const retryable =
-        msg.includes('503') ||
-        msg.includes('429') ||
-        msg.includes('502') ||
-        msg.includes('504') ||
-        msg.includes('fetch failed') ||
-        msg.includes('timeout') ||
-        msg.includes('aborted');
-      if (!retryable || attempt === maxAttempts) {
-        throw lastErr;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!attemptErrors.some((e) => msg.includes(e))) {
+        attemptErrors.push(`${modelName}: ${msg}`);
+      }
+      const lower = msg.toLowerCase();
+      const nonRetryableAuth = lower.includes('http 401') || lower.includes('http 403');
+      if (nonRetryableAuth || attempt === maxAttempts) {
+        throw new Error(attemptErrors.join(' | ').slice(0, 320));
       }
     }
-    await new Promise((r) => setTimeout(r, 1000 * attempt));
+    await new Promise((r) => setTimeout(r, 750 * attempt));
   }
 
   if (!response) {
-    throw lastErr || new Error('Gemini API request failed');
+    throw new Error(attemptErrors.join(' | ') || 'Gemini API request failed');
   }
 
   const json = (await response.json()) as {
@@ -672,9 +676,10 @@ async function callGeminiFlashExtract(
 ): Promise<{
   draft: ExtractedCustomerPoDraft;
   raw: unknown;
+  modelUsed: string;
   tokens: { promptTokens: number; candidatesTokens: number; thoughtsTokens: number; cachedTokens: number };
 }> {
-  const { parsed, tokens } = await callGeminiStructuredContent<Partial<ExtractedCustomerPoDraft>>({
+  const { parsed, modelUsed, tokens } = await callGeminiStructuredContent<Partial<ExtractedCustomerPoDraft>>({
     apiKey,
     payloadBuffer,
     mimeType,
@@ -688,6 +693,7 @@ async function callGeminiFlashExtract(
   return {
     draft: sanitizeDraftPostExtract(parsed, watermarks),
     raw: parsed,
+    modelUsed,
     tokens,
   };
 }
@@ -884,7 +890,7 @@ export async function runCustomerPoExtraction(
 
   if (key) {
     try {
-      const { draft, raw, tokens } = await callGeminiFlashExtract(
+      const { draft, raw, modelUsed, tokens } = await callGeminiFlashExtract(
         key,
         geminiBuffer,
         normalized.mimeType,
@@ -894,6 +900,9 @@ export async function runCustomerPoExtraction(
       const latencyMs = Date.now() - startedAt;
       const cost = computeGeminiCostEstimate({ ...tokens, usdToInr });
 
+      if (modelUsed !== 'gemini-2.5-flash') {
+        warnings.push(`Primary Gemini 2.5 Flash was busy — extracted via backup model ${modelUsed}. Verify figures carefully.`);
+      }
       if (draft.watermarkFlags.length > 0) {
         warnings.push(`Document watermark / notice detected: ${draft.watermarkFlags.join(', ')}. Please verify before confirming.`);
       }
@@ -913,7 +922,7 @@ export async function runCustomerPoExtraction(
           pageCount,
           pagesSent,
         },
-        aiModel: 'gemini-2.5-flash',
+        aiModel: modelUsed,
         aiMode: 'GEMINI_2_5_FLASH',
         warnings,
         draft,

@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob, type SessionUser } from '../lib/api';
 import {
@@ -185,7 +186,12 @@ interface LedgerRow {
   closingMtr: string;
   ratePerKg: string | null;
   remarks: string | null;
-  item: { skuCode: string; displayName: string; category: { code: string; name: string } };
+  item: {
+    skuCode: string;
+    displayName: string;
+    attributes?: Record<string, unknown>;
+    category: { code: string; name: string };
+  };
   stockUnit: {
     rollNo: string;
     status: string;
@@ -221,6 +227,40 @@ interface PartyOption {
   suppliedCategories?: string[];
 }
 
+function CategoryGatePrompt({
+  title,
+  subtitle,
+  icon,
+  onSelectCategory,
+}: {
+  title: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  onSelectCategory: (catCode: string) => void;
+}) {
+  return (
+    <div className="flex-1 min-h-[260px] bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-6 flex flex-col items-center justify-center text-center">
+      <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center mb-3">
+        {icon}
+      </div>
+      <h3 className="text-sm font-bold text-slate-900">{title}</h3>
+      <p className="text-xs text-slate-500 mt-1 max-w-md">{subtitle}</p>
+      <div className="flex flex-wrap justify-center gap-1.5 mt-4 max-w-3xl">
+        {KEY_CATEGORIES.map((c) => (
+          <button
+            key={c.code}
+            type="button"
+            onClick={() => onSelectCategory(c.code)}
+            className="h-7 px-3 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-xs font-semibold text-slate-700 hover:text-indigo-700 transition-colors cursor-pointer"
+          >
+            {c.name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [subTab, setSubTab] = useState<SubTab>('stock');
   const [stockMode, setStockMode] = useState<'units' | 'summary'>('units');
@@ -232,6 +272,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [stockRows, setStockRows] = useState<StockSummaryRow[]>([]);
   const [units, setUnits] = useState<StockUnitRow[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [ledgerCatCode, setLedgerCatCode] = useState('');
+  const [ledgerSubType, setLedgerSubType] = useState('ALL');
+  const [ledgerDateFrom, setLedgerDateFrom] = useState('');
+  const [ledgerDateTo, setLedgerDateTo] = useState('');
   const [ledgerType, setLedgerType] = useState('ALL');
 
   const [allItems, setAllItems] = useState<ItemOption[]>([]);
@@ -242,6 +286,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [aiInwardOpen, setAiInwardOpen] = useState(false);
   const [aiDocsOpen, setAiDocsOpen] = useState(false);
+  const [pendingDeleteLedger, setPendingDeleteLedger] = useState<LedgerRow | null>(null);
+  const [deletingLedgerId, setDeletingLedgerId] = useState<string | null>(null);
 
   // Inward form
   const [inCatCode, setInCatCode] = useState('PLASTIC_FILM');
@@ -310,6 +356,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   const canInward = hasPermission(user, 'INWARD_CREATE');
   const canOutward = hasPermission(user, 'OUTWARD_CREATE');
+  const canDeleteLedger = hasPermission(user, 'STOCK_ADJUST');
 
   interface GroupedActiveStockRow {
     itemId: string;
@@ -390,25 +437,25 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const groupedActiveStock =
     stockSubTypeConfig && stockSubType !== 'ALL'
       ? allGroupedCategoryStock.filter((g) =>
-          matchesCategorySubType(
-            g.item.attributes,
-            stockSubTypeConfig.categoryCode,
-            stockSubTypeConfig.fieldKey,
-            stockSubType
-          )
+        matchesCategorySubType(
+          g.item.attributes,
+          stockSubTypeConfig.categoryCode,
+          stockSubTypeConfig.fieldKey,
+          stockSubType
         )
+      )
       : allGroupedCategoryStock;
   const filteredMatrixRows = !stockCatCode
     ? []
     : stockSubTypeConfig && stockSubType !== 'ALL'
       ? stockRows.filter((r) =>
-          matchesCategorySubType(
-            r.attributes,
-            stockSubTypeConfig.categoryCode,
-            stockSubTypeConfig.fieldKey,
-            stockSubType
-          )
+        matchesCategorySubType(
+          r.attributes,
+          stockSubTypeConfig.categoryCode,
+          stockSubTypeConfig.fieldKey,
+          stockSubType
         )
+      )
       : stockRows;
 
   const stockSubTypeCounts: Record<string, number> = {};
@@ -417,27 +464,55 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       stockSubTypeCounts[opt] =
         stockMode === 'units'
           ? allGroupedCategoryStock.filter((g) =>
-              matchesCategorySubType(
-                g.item.attributes,
-                stockSubTypeConfig.categoryCode,
-                stockSubTypeConfig.fieldKey,
-                opt
-              )
-            ).length
+            matchesCategorySubType(
+              g.item.attributes,
+              stockSubTypeConfig.categoryCode,
+              stockSubTypeConfig.fieldKey,
+              opt
+            )
+          ).length
           : stockRows.filter((r) =>
-              matchesCategorySubType(
-                r.attributes,
-                stockSubTypeConfig.categoryCode,
-                stockSubTypeConfig.fieldKey,
-                opt
-              )
-            ).length;
+            matchesCategorySubType(
+              r.attributes,
+              stockSubTypeConfig.categoryCode,
+              stockSubTypeConfig.fieldKey,
+              opt
+            )
+          ).length;
+    }
+  }
+
+  const ledgerSubTypeConfig = ledgerCatCode ? getCategorySubTypeConfig(ledgerCatCode) : null;
+  const filteredLedger = !ledgerCatCode
+    ? []
+    : ledgerSubTypeConfig && ledgerSubType !== 'ALL'
+      ? ledger.filter((entry) =>
+        matchesCategorySubType(
+          entry.item.attributes,
+          ledgerSubTypeConfig.categoryCode,
+          ledgerSubTypeConfig.fieldKey,
+          ledgerSubType
+        )
+      )
+      : ledger;
+
+  const ledgerSubTypeCounts: Record<string, number> = {};
+  if (ledgerSubTypeConfig) {
+    for (const opt of ledgerSubTypeConfig.options) {
+      ledgerSubTypeCounts[opt] = ledger.filter((entry) =>
+        matchesCategorySubType(
+          entry.item.attributes,
+          ledgerSubTypeConfig.categoryCode,
+          ledgerSubTypeConfig.fieldKey,
+          opt
+        )
+      ).length;
     }
   }
 
   const unitsPagination = usePagination(groupedActiveStock, 25);
   const matrixPagination = usePagination(filteredMatrixRows, 25);
-  const ledgerPagination = usePagination(ledger, 25);
+  const ledgerPagination = usePagination(filteredLedger, 25);
 
   async function loadStockData(catOverride?: string) {
     const activeCat = catOverride !== undefined ? catOverride : stockCatCode;
@@ -470,87 +545,137 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     }
   }
 
-  async function loadLedger() {
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams();
-      if (ledgerType !== 'ALL') qs.set('movementType', ledgerType);
-      if (search.trim()) qs.set('q', search.trim());
-      qs.set('limit', '1000');
-      const res = await apiFetch<{ entries: LedgerRow[] }>(`/api/v1/inventory/ledger?${qs.toString()}`);
-      setLedger(res.entries);
-      ledgerPagination.resetPage();
-    } catch (e) {
-      setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to load ledger' });
-    } finally {
-      setLoading(false);
+    async function loadLedger(catOverride?: string) {
+      const activeCat = catOverride !== undefined ? catOverride : ledgerCatCode;
+      if (!activeCat) {
+        setLedger([]);
+        return;
+      }
+      setLoading(true);
+      try {
+        const qs = new URLSearchParams();
+        qs.set('categoryCode', activeCat);
+        if (ledgerType !== 'ALL') qs.set('movementType', ledgerType);
+        if (ledgerDateFrom) qs.set('from', ledgerDateFrom);
+        if (ledgerDateTo) qs.set('to', ledgerDateTo);
+        if (search.trim()) qs.set('q', search.trim());
+        qs.set('limit', '1000');
+        const res = await apiFetch<{ entries: LedgerRow[] }>(`/api/v1/inventory/ledger?${qs.toString()}`);
+        setLedger(res.entries);
+        ledgerPagination.resetPage();
+      } catch (e) {
+        setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to load ledger' });
+      } finally {
+        setLoading(false);
+      }
     }
-  }
 
-  async function loadFormCatalogs() {
-    try {
-      const [itemsRes, vendorRes, mfrRes] = await Promise.all([
-        apiFetch<{ items: ItemOption[] }>('/api/v1/items?limit=500'),
-        apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=VENDOR'),
-        apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=MANUFACTURER'),
+    async function loadFormCatalogs() {
+      try {
+        const [itemsRes, vendorRes, mfrRes] = await Promise.all([
+          apiFetch<{ items: ItemOption[] }>('/api/v1/items?limit=500'),
+          apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=VENDOR'),
+          apiFetch<{ parties: PartyOption[] }>('/api/v1/parties?role=MANUFACTURER'),
+        ]);
+        setAllItems(itemsRes.items);
+        setVendors(vendorRes.parties);
+        setManufacturers(mfrRes.parties);
+      } catch {
+        // handled in form
+      }
+    }
+
+    async function handleAiVendorSaved(res: AiVendorCommitSuccess) {
+      setAiInwardOpen(false);
+      setBanner({
+        type: 'ok',
+        text: `AI Batch Inward Saved! Created ${res.unitsCount} stock lot${res.unitsCount === 1 ? '' : 's'} (+${res.totalNetKg.toLocaleString('en-IN')} kg)${res.createdVendor ? ` • Onboarded Vendor ${res.createdVendor.name} (${res.createdVendor.partyCode})` : ''
+          }`,
+      });
+      await Promise.all([
+        loadFormCatalogs(),
+        stockCatCode ? loadStockData() : Promise.resolve(),
+        ledgerCatCode ? loadLedger() : Promise.resolve(),
       ]);
-      setAllItems(itemsRes.items);
-      setVendors(vendorRes.parties);
-      setManufacturers(mfrRes.parties);
-    } catch {
-      // handled in form
     }
-  }
 
-  async function handleAiVendorSaved(res: AiVendorCommitSuccess) {
-    setAiInwardOpen(false);
-    setBanner({
-      type: 'ok',
-      text: `AI Batch Inward Saved! Created ${res.unitsCount} stock lot${res.unitsCount === 1 ? '' : 's'} (+${res.totalNetKg.toLocaleString('en-IN')} kg)${
-        res.createdVendor ? ` • Onboarded Vendor ${res.createdVendor.name} (${res.createdVendor.partyCode})` : ''
-      }`,
-    });
-    await Promise.all([
-      loadFormCatalogs(),
-      stockCatCode ? loadStockData() : Promise.resolve(),
-      loadLedger(),
-    ]);
-  }
-
-  async function openLedgerBillFile(docId: string) {
-    try {
-      const { blob } = await apiFetchBlob(`/api/v1/inventory/ai-inward/docs/${docId}/file`);
-      const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
-    } catch (e) {
-      setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to open archived vendor bill' });
+    async function openLedgerBillFile(docId: string) {
+      try {
+        const { blob } = await apiFetchBlob(`/api/v1/inventory/ai-inward/docs/${docId}/file`);
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } catch (e) {
+        setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to open archived vendor bill' });
+      }
     }
-  }
 
-  useEffect(() => {
-    loadFormCatalogs();
-  }, []);
-
-  async function loadOutwardUnits() {
-    try {
-      const res = await apiFetch<{ units: StockUnitRow[] }>('/api/v1/inventory/units?status=ACTIVE&limit=1000');
-      setActiveOutwardUnits(res.units);
-    } catch {
-      // handled cleanly via UI
+    async function confirmDeleteLedgerEntry() {
+      if (!pendingDeleteLedger) return;
+      const target = pendingDeleteLedger;
+      setDeletingLedgerId(target.id);
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          deletedId: string;
+          movementType: string;
+          displayName: string;
+          rollNo: string | null;
+          deltaNetKg: number;
+          unitDeleted: boolean;
+          adjustedOpeningKg: number;
+          adjustedClosingKg: number;
+        }>(`/api/v1/inventory/ledger/${target.id}`, {
+          method: 'DELETE',
+        });
+        setPendingDeleteLedger(null);
+        setBanner({
+          type: 'ok',
+          text:
+            res.movementType === 'OPENING'
+              ? `Deleted OPENING entry for ${res.displayName}${res.rollNo ? ` (${res.rollNo})` : ''}. Adjusted Opening Stock: ${res.adjustedOpeningKg.toLocaleString('en-IN')} kg • Live Closing: ${res.adjustedClosingKg.toLocaleString('en-IN')} kg.`
+              : `Deleted ${res.movementType} entry for ${res.displayName}${res.rollNo ? ` (${res.rollNo})` : ''}. Adjusted Item Closing Balance: ${res.adjustedClosingKg.toLocaleString('en-IN')} kg.`,
+        });
+        await Promise.all([
+          loadLedger(),
+          stockCatCode ? loadStockData() : Promise.resolve(),
+          loadOutwardUnits(),
+          loadReturnableUnits(),
+        ]);
+      } catch (e) {
+        setPendingDeleteLedger(null);
+        setBanner({
+          type: 'err',
+          text: e instanceof Error ? e.message : 'Failed to delete ledger entry',
+        });
+      } finally {
+        setDeletingLedgerId(null);
+      }
     }
-  }
 
-  useEffect(() => {
-    if (subTab === 'stock') {
-      loadStockData();
-    } else if (subTab === 'outward') {
-      loadOutwardUnits();
-    } else if (subTab === 'return') {
-      loadReturnableUnits();
-    } else if (subTab === 'ledger') {
-      loadLedger();
+    useEffect(() => {
+      loadFormCatalogs();
+    }, []);
+
+    async function loadOutwardUnits() {
+      try {
+        const res = await apiFetch<{ units: StockUnitRow[] }>('/api/v1/inventory/units?status=ACTIVE&limit=1000');
+        setActiveOutwardUnits(res.units);
+      } catch {
+        // handled cleanly via UI
+      }
     }
-  }, [subTab, stockCatCode, onlyWithStock, ledgerType]);
+
+    useEffect(() => {
+      if (subTab === 'stock') {
+        loadStockData();
+      } else if (subTab === 'outward') {
+        loadOutwardUnits();
+      } else if (subTab === 'return') {
+        loadReturnableUnits();
+      } else if (subTab === 'ledger') {
+        loadLedger();
+      }
+  }, [subTab, stockCatCode, onlyWithStock, ledgerCatCode, ledgerType, ledgerDateFrom, ledgerDateTo]);
 
   async function loadReturnableUnits() {
     try {
@@ -580,13 +705,13 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const inFilteredItems = (
     inSubTypeConfig && inSubType !== 'ALL'
       ? inCatItems.filter((it) =>
-          matchesCategorySubType(
-            it.attributes,
-            inSubTypeConfig.categoryCode,
-            inSubTypeConfig.fieldKey,
-            inSubType
-          )
+        matchesCategorySubType(
+          it.attributes,
+          inSubTypeConfig.categoryCode,
+          inSubTypeConfig.fieldKey,
+          inSubType
         )
+      )
       : inCatItems
   ).map((i) => ({
     value: i.id,
@@ -699,13 +824,13 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const outUnitsBySubType =
     outSubTypeConfig && outSubType !== 'ALL'
       ? outUnitsByCat.filter((u) =>
-          matchesCategorySubType(
-            u.item.attributes,
-            outSubTypeConfig.categoryCode,
-            outSubTypeConfig.fieldKey,
-            outSubType
-          )
+        matchesCategorySubType(
+          u.item.attributes,
+          outSubTypeConfig.categoryCode,
+          outSubTypeConfig.fieldKey,
+          outSubType
         )
+      )
       : outUnitsByCat;
 
   const outItemGroupMap = new Map<
@@ -736,9 +861,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       return {
         value: item.id,
         label: item.displayName,
-        sublabel: `${count} ${count === 1 ? um.singular : um.plural} • ${totalKg.toLocaleString()} kg${
-          totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''
-        } • ${item.skuCode}`,
+        sublabel: `${count} ${count === 1 ? um.singular : um.plural} • ${totalKg.toLocaleString()} kg${totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''
+          } • ${item.skuCode}`,
       };
     });
 
@@ -796,13 +920,13 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const retUnitsBySubType =
     retSubTypeConfig && retSubType !== 'ALL'
       ? retUnitsByCategory.filter((u) =>
-          matchesCategorySubType(
-            u.item.attributes,
-            retSubTypeConfig.categoryCode,
-            retSubTypeConfig.fieldKey,
-            retSubType
-          )
+        matchesCategorySubType(
+          u.item.attributes,
+          retSubTypeConfig.categoryCode,
+          retSubTypeConfig.fieldKey,
+          retSubType
         )
+      )
       : retUnitsByCategory;
 
   const retCatItemsAll = allItems.filter((i) =>
@@ -814,21 +938,21 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       retSubTypeCounts[opt] =
         retMode === 'UNIT'
           ? retUnitsByCategory.filter((u) =>
-              matchesCategorySubType(
-                u.item.attributes,
-                retSubTypeConfig.categoryCode,
-                retSubTypeConfig.fieldKey,
-                opt
-              )
-            ).length
+            matchesCategorySubType(
+              u.item.attributes,
+              retSubTypeConfig.categoryCode,
+              retSubTypeConfig.fieldKey,
+              opt
+            )
+          ).length
           : retCatItemsAll.filter((it) =>
-              matchesCategorySubType(
-                it.attributes,
-                retSubTypeConfig.categoryCode,
-                retSubTypeConfig.fieldKey,
-                opt
-              )
-            ).length;
+            matchesCategorySubType(
+              it.attributes,
+              retSubTypeConfig.categoryCode,
+              retSubTypeConfig.fieldKey,
+              opt
+            )
+          ).length;
     }
   }
 
@@ -846,35 +970,34 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const retFilterItemOptions =
     retMode === 'UNIT'
       ? Array.from(retUnitItemMap.values())
-          .sort((a, b) => a.displayName.localeCompare(b.displayName))
-          .map((it) => ({
-            value: it.id,
-            label: it.displayName,
-            sublabel: `${retUnitItemRollCounts.get(it.id) || 0} returnable roll(s) • ${it.skuCode}${
-              it.aliases?.length ? ` · ${it.aliases.join(', ')}` : ''
+        .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        .map((it) => ({
+          value: it.id,
+          label: it.displayName,
+          sublabel: `${retUnitItemRollCounts.get(it.id) || 0} returnable roll(s) • ${it.skuCode}${it.aliases?.length ? ` · ${it.aliases.join(', ')}` : ''
             }`,
-          }))
+        }))
       : (retSubTypeConfig && retSubType !== 'ALL'
-          ? retCatItemsAll.filter((it) =>
-              matchesCategorySubType(
-                it.attributes,
-                retSubTypeConfig.categoryCode,
-                retSubTypeConfig.fieldKey,
-                retSubType
-              )
-            )
-          : retCatItemsAll
-        ).map((i) => ({
-          value: i.id,
-          label: i.displayName,
-          sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
-        }));
+        ? retCatItemsAll.filter((it) =>
+          matchesCategorySubType(
+            it.attributes,
+            retSubTypeConfig.categoryCode,
+            retSubTypeConfig.fieldKey,
+            retSubType
+          )
+        )
+        : retCatItemsAll
+      ).map((i) => ({
+        value: i.id,
+        label: i.displayName,
+        sublabel: `${i.skuCode}${i.aliases?.length ? ` · Aliases: ${i.aliases.join(', ')}` : ''}`,
+      }));
 
   const retSelectedUnitEntries =
     retMode === 'UNIT'
       ? retFilteredUnits
-          .map((u) => ({ unit: u, pick: retRollSelections[u.id] }))
-          .filter((x): x is { unit: StockUnitRow; pick: ReturnRollPick } => Boolean(x.pick?.selected))
+        .map((u) => ({ unit: u, pick: retRollSelections[u.id] }))
+        .filter((x): x is { unit: StockUnitRow; pick: ReturnRollPick } => Boolean(x.pick?.selected))
       : [];
   const firstSelectedRetUnit = retSelectedUnitEntries[0]?.unit;
   const selectedRetManualItem = allItems.find((i) => i.id === retItemId);
@@ -935,11 +1058,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const retUnitAnyCanAutoMtr =
     retSelectedUnitEntries.length > 0
       ? retSelectedUnitEntries.some(
-          (x) => categorySupportsMeters(x.unit.item.category.code) && Number(x.unit.item.attributes?.gmsPerMtr || 0) > 0
-        )
+        (x) => categorySupportsMeters(x.unit.item.category.code) && Number(x.unit.item.attributes?.gmsPerMtr || 0) > 0
+      )
       : retFilteredUnits.some(
-          (u) => categorySupportsMeters(u.item.category.code) && Number(u.item.attributes?.gmsPerMtr || 0) > 0
-        );
+        (u) => categorySupportsMeters(u.item.category.code) && Number(u.item.attributes?.gmsPerMtr || 0) > 0
+      );
   const retUnitShowNonFilmWt =
     retSelectedUnitEntries.length > 0
       ? retSelectedUnitEntries.some((x) => x.unit.item.category.code !== 'PLASTIC_FILM')
@@ -1470,8 +1593,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
         text:
           returnedUnits.length > 1
             ? `Balance Returns Saved! ${returnedUnits.length} rolls (${returnedUnits
-                .map((u) => u.rollNo)
-                .join(', ')}) • +${returnedTotalKg} kg back in Store`
+              .map((u) => u.rollNo)
+              .join(', ')}) • +${returnedTotalKg} kg back in Store`
             : `Balance Roll Returned! ${res.updatedUnit.rollNo} (+${returnedTotalKg} kg back in Store • Closing: ${res.updatedUnit.remainingNetKg} kg)`,
       });
       resetReturnForm();
@@ -1505,9 +1628,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 setBanner(null);
                 setSubTab(t.id);
               }}
-              className={`text-left rounded-xl border py-1 px-2.5 transition-all cursor-pointer flex items-center justify-between gap-2 ${
-                isAct ? `${t.active} ring-2 ring-slate-900/5` : 'bg-white border-slate-200 hover:border-slate-300'
-              }`}
+              className={`text-left rounded-xl border py-1 px-2.5 transition-all cursor-pointer flex items-center justify-between gap-2 ${isAct ? `${t.active} ring-2 ring-slate-900/5` : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
             >
               <div className="min-w-0">
                 <div className="text-xs font-bold truncate leading-tight">{t.label}</div>
@@ -1531,9 +1653,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   setStockMode('units');
                   unitsPagination.resetPage();
                 }}
-                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                  stockMode === 'units' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${stockMode === 'units' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
               >
                 Live Stock{stockCatCode ? ` (${groupedActiveStock.length} RM • ${groupedActiveStock.reduce((s, g) => s + g.units.length, 0)} Lots)` : ''}
               </button>
@@ -1542,9 +1663,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   setStockMode('summary');
                   matrixPagination.resetPage();
                 }}
-                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                  stockMode === 'summary' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${stockMode === 'summary' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
               >
                 Item Closing Matrix{stockCatCode ? ` (${filteredMatrixRows.length})` : ''}
               </button>
@@ -1633,32 +1753,15 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           </div>
 
           {!stockCatCode ? (
-            <div className="flex-1 min-h-[260px] bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-6 flex flex-col items-center justify-center text-center">
-              <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center mb-3">
-                <Boxes className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Select a Category (or Sub-Category) to View Live Stock
-              </h3>
-              <p className="text-xs text-slate-500 mt-1 max-w-md">
-                Pick a material category below or from the dropdown above to display active rolls, remaining weights, and closing stock balances.
-              </p>
-              <div className="flex flex-wrap justify-center gap-1.5 mt-4 max-w-3xl">
-                {KEY_CATEGORIES.map((c) => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => {
-                      setStockCatCode(c.code);
-                      setStockSubType('ALL');
-                    }}
-                    className="h-7 px-3 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-xs font-semibold text-slate-700 hover:text-indigo-700 transition-colors cursor-pointer"
-                  >
-                    {c.name}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <CategoryGatePrompt
+              title="Select a Category (or Sub-Category) to View Live Stock"
+              subtitle="Pick a material category below or from the dropdown above to display active rolls, remaining weights, and closing stock balances."
+              icon={<Boxes className="w-5 h-5" />}
+              onSelectCategory={(code) => {
+                setStockCatCode(code);
+                setStockSubType('ALL');
+              }}
+            />
           ) : stockMode === 'units' ? (
             <ErpTableCard pagination={unitsPagination} itemLabel="active stock items">
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -1702,116 +1805,115 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                           : 'PARTIAL';
 
                       return (
-                      <tr key={g.itemId} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono text-xs">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
-                              {unitsPagination.startIndex + rowIdx + 1}.
-                            </span>
-                            {singleUnit ? (
-                              <span className="font-bold text-indigo-700">{singleUnit.rollNo}</span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 font-bold text-indigo-700 whitespace-nowrap">
-                                {g.units.length} Rolls
+                        <tr key={g.itemId} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                                {unitsPagination.startIndex + rowIdx + 1}.
                               </span>
-                            )}
-                          </div>
-                          {!singleUnit && (
-                            <div className="text-[10.5px] text-slate-400 truncate max-w-[180px] mt-0.5">
-                              {g.units.slice(0, 3).map((u) => u.rollNo).join(', ')}
-                              {g.units.length > 3 ? ` +${g.units.length - 3}` : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-900">{g.item.displayName}</div>
-                          <div className="text-[11px] text-slate-500">{g.item.category.name}</div>
-                          {g.poDesc && (
-                            <div className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800">
-                              PO Desc ({g.poDesc.poNumber || 'PO'}): {g.poDesc.desc}
-                            </div>
-                          )}
-                          {g.item.aliases && g.item.aliases.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-0.5">
-                              {g.item.aliases.map((al) => (
-                                <span
-                                  key={al}
-                                  className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono text-indigo-700"
-                                >
-                                  Alias: {al}
+                              {singleUnit ? (
+                                <span className="font-bold text-indigo-700">{singleUnit.rollNo}</span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 font-bold text-indigo-700 whitespace-nowrap">
+                                  {g.units.length} Rolls
                                 </span>
-                              ))}
+                              )}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600" title={g.sources.join(', ')}>
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span>{g.sources[0] || '—'}</span>
-                            {g.sources.length > 1 && (
-                              <span className="px-1.5 py-0 rounded bg-slate-100 text-[10px] font-semibold text-slate-500">
-                                +{g.sources.length - 1}
-                              </span>
+                            {!singleUnit && (
+                              <div className="text-[10.5px] text-slate-400 truncate max-w-[180px] mt-0.5">
+                                {g.units.slice(0, 3).map((u) => u.rollNo).join(', ')}
+                                {g.units.length > 3 ? ` +${g.units.length - 3}` : ''}
+                              </div>
                             )}
-                          </div>
-                          {g.challans.length === 1 && (
-                            <div className="text-[11px] text-slate-400">
-                              {g.challans[0].isReturn ? `Job/Ref: ${g.challans[0].label}` : `Ch: ${g.challans[0].label}`}
-                            </div>
-                          )}
-                          {g.challans.length > 1 && (
-                            <div className="text-[11px] text-slate-400">
-                              {g.challans.length} challans/refs
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                          <div className="font-bold text-emerald-700">
-                            {g.totalNetKg.toLocaleString()} kg
-                          </div>
-                          {singleUnit && Number(singleUnit.coreKg) > 0 && (
-                            <div className="text-[10px] font-normal text-slate-400">
-                              Gross {Number(singleUnit.grossKg)} − Core {Number(singleUnit.coreKg)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums">
-                          <RollsDetailsTooltip
-                            rolls={g.units}
-                            primaryText={primaryTooltipLabel}
-                            secondaryText={secondaryTooltipLabel}
-                            totalKg={g.totalNetKg}
-                            totalMtr={g.totalMtr}
-                            rowIdx={rowIdx}
-                          />
-                        </td>
-                        {user.effectiveCanViewRates && (
-                          <td className="py-2.5 px-3 text-right font-mono text-xs">
-                            {g.rates.length === 0
-                              ? '—'
-                              : g.rates.length === 1
-                                ? `₹${g.rates[0]}`
-                                : `₹${g.rates[0]} (+${g.rates.length - 1})`}
                           </td>
-                        )}
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                            statusLabel === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                          }`}>
-                            {statusLabel}
-                          </span>
-                        </td>
-                        {canOutward && (
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => jumpToIssueGroup(g.units)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <Send className="w-3 h-3" /> Issue
-                            </button>
+                          <td className="py-2.5 px-3">
+                            <div className="font-medium text-slate-900">{g.item.displayName}</div>
+                            <div className="text-[11px] text-slate-500">{g.item.category.name}</div>
+                            {g.poDesc && (
+                              <div className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-medium text-sky-800">
+                                PO Desc ({g.poDesc.poNumber || 'PO'}): {g.poDesc.desc}
+                              </div>
+                            )}
+                            {g.item.aliases && g.item.aliases.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-0.5">
+                                {g.item.aliases.map((al) => (
+                                  <span
+                                    key={al}
+                                    className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-mono text-indigo-700"
+                                  >
+                                    Alias: {al}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </td>
-                        )}
-                      </tr>
-                    );
+                          <td className="py-2.5 px-3 text-xs text-slate-600" title={g.sources.join(', ')}>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span>{g.sources[0] || '—'}</span>
+                              {g.sources.length > 1 && (
+                                <span className="px-1.5 py-0 rounded bg-slate-100 text-[10px] font-semibold text-slate-500">
+                                  +{g.sources.length - 1}
+                                </span>
+                              )}
+                            </div>
+                            {g.challans.length === 1 && (
+                              <div className="text-[11px] text-slate-400">
+                                {g.challans[0].isReturn ? `Job/Ref: ${g.challans[0].label}` : `Ch: ${g.challans[0].label}`}
+                              </div>
+                            )}
+                            {g.challans.length > 1 && (
+                              <div className="text-[11px] text-slate-400">
+                                {g.challans.length} challans/refs
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            <div className="font-bold text-emerald-700">
+                              {g.totalNetKg.toLocaleString()} kg
+                            </div>
+                            {singleUnit && Number(singleUnit.coreKg) > 0 && (
+                              <div className="text-[10px] font-normal text-slate-400">
+                                Gross {Number(singleUnit.grossKg)} − Core {Number(singleUnit.coreKg)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums">
+                            <RollsDetailsTooltip
+                              rolls={g.units}
+                              primaryText={primaryTooltipLabel}
+                              secondaryText={secondaryTooltipLabel}
+                              totalKg={g.totalNetKg}
+                              totalMtr={g.totalMtr}
+                              rowIdx={rowIdx}
+                            />
+                          </td>
+                          {user.effectiveCanViewRates && (
+                            <td className="py-2.5 px-3 text-right font-mono text-xs">
+                              {g.rates.length === 0
+                                ? '—'
+                                : g.rates.length === 1
+                                  ? `₹${g.rates[0]}`
+                                  : `₹${g.rates[0]} (+${g.rates.length - 1})`}
+                            </td>
+                          )}
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${statusLabel === 'IN_STOCK' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                              }`}>
+                              {statusLabel}
+                            </span>
+                          </td>
+                          {canOutward && (
+                            <td className="py-2.5 px-3 text-right">
+                              <button
+                                onClick={() => jumpToIssueGroup(g.units)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <Send className="w-3 h-3" /> Issue
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
                     })
                   )}
                 </tbody>
@@ -2146,13 +2248,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                             type="button"
                             disabled={isAutoDisabled}
                             onClick={() => handleInMtrModeChange(m)}
-                            className={`rounded-md text-[11px] font-semibold transition-colors ${
-                              active
+                            className={`rounded-md text-[11px] font-semibold transition-colors ${active
                                 ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
                                 : isAutoDisabled
                                   ? 'text-slate-400 cursor-not-allowed'
                                   : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                            }`}
+                              }`}
                           >
                             {m}
                           </button>
@@ -2405,11 +2506,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                   <div className="flex items-center gap-1.5">
                                     <span className="font-mono font-bold text-indigo-700">{u.rollNo}</span>
                                     <span
-                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${
-                                        u.status === 'IN_STOCK'
+                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${u.status === 'IN_STOCK'
                                           ? 'bg-emerald-50 text-emerald-700'
                                           : 'bg-amber-50 text-amber-700'
-                                      }`}
+                                        }`}
                                     >
                                       {u.status}
                                     </span>
@@ -2554,11 +2654,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       setRetMode('UNIT');
                       setRetRollSelections({});
                     }}
-                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
-                      retMode === 'UNIT'
+                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${retMode === 'UNIT'
                         ? 'bg-teal-600 text-white border-teal-600'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
+                      }`}
                   >
                     Original Roll ({returnableUnits.length})
                   </button>
@@ -2569,11 +2668,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       setRetRollSelections({});
                       if (retCatCode === 'ALL') setRetCatCode('PLASTIC_FILM');
                     }}
-                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${
-                      retMode === 'ITEM'
+                    className={`h-6 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer ${retMode === 'ITEM'
                         ? 'bg-teal-600 text-white border-teal-600'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
+                      }`}
                   >
                     By Item (New RET Roll)
                   </button>
@@ -2804,13 +2902,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                   type="button"
                                   disabled={isAutoDisabled}
                                   onClick={() => handleRetMtrModeChange(m)}
-                                  className={`rounded-md text-[10.5px] font-semibold transition-colors ${
-                                    active
+                                  className={`rounded-md text-[10.5px] font-semibold transition-colors ${active
                                       ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
                                       : isAutoDisabled
                                         ? 'text-slate-400 cursor-not-allowed'
                                         : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                                  }`}
+                                    }`}
                                 >
                                   {m}
                                 </button>
@@ -2823,11 +2920,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                         {retSelectedUnitEntries.length} / {retFilteredUnits.length} Selected
                       </span>
                       <span
-                        className={`px-2.5 py-0.5 rounded-md border font-bold ${
-                          retUnitAnyExceeds
+                        className={`px-2.5 py-0.5 rounded-md border font-bold ${retUnitAnyExceeds
                             ? 'bg-red-100 border-red-300 text-red-900'
                             : 'bg-teal-100 border-teal-300 text-teal-900'
-                        }`}
+                          }`}
                       >
                         Returning: {retUnitTotalNetKg} kg{retUnitTotalMtr > 0 ? ` • ${retUnitTotalMtr} m` : ''}
                       </span>
@@ -2890,11 +2986,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="font-mono font-bold text-indigo-700">{u.rollNo}</span>
                                     <span
-                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${
-                                        u.status === 'CONSUMED'
+                                      className={`px-1.5 py-0 rounded-full text-[10px] font-semibold ${u.status === 'CONSUMED'
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-amber-50 text-amber-700'
-                                      }`}
+                                        }`}
                                     >
                                       {u.status}
                                     </span>
@@ -3066,13 +3161,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                               type="button"
                               disabled={isAutoDisabled}
                               onClick={() => handleRetMtrModeChange(m)}
-                              className={`rounded-md text-[11px] font-semibold transition-colors ${
-                                active
+                              className={`rounded-md text-[11px] font-semibold transition-colors ${active
                                   ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
                                   : isAutoDisabled
                                     ? 'text-slate-400 cursor-not-allowed'
                                     : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                              }`}
+                                }`}
                             >
                               {m}
                             </button>
@@ -3100,13 +3194,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   />
                 ) : (
                   <div
-                    className={`grid gap-2.5 items-start ${
-                      retShowMtrModeToggle
+                    className={`grid gap-2.5 items-start ${retShowMtrModeToggle
                         ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
                         : retSupportsMtr
                           ? 'grid-cols-2 sm:grid-cols-4'
                           : 'grid-cols-1 sm:grid-cols-3'
-                    }`}
+                      }`}
                   >
                     <ErpField label="Gross Weight" required>
                       <ErpInput
@@ -3147,13 +3240,12 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                                 type="button"
                                 disabled={isAutoDisabled}
                                 onClick={() => setRetMtrMode(m)}
-                                className={`rounded-md text-xs font-semibold transition-colors ${
-                                  active
+                                className={`rounded-md text-xs font-semibold transition-colors ${active
                                     ? 'bg-indigo-600 text-white shadow-2xs cursor-pointer'
                                     : isAutoDisabled
                                       ? 'text-slate-400 cursor-not-allowed'
                                       : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                                }`}
+                                  }`}
                               >
                                 {m}
                               </button>
@@ -3214,143 +3306,354 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       {/* TAB 4: MOVEMENT LEDGER */}
       {subTab === 'ledger' && (
         <div className="flex-1 min-h-0 flex flex-col gap-2.5">
-          <div className="shrink-0 bg-white rounded-xl border border-slate-200/90 py-2.5 px-3 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {['ALL', 'INWARD', 'OUTWARD_ISSUE', 'RETURN', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'WASTAGE', 'OPENING'].map((mt) => (
-                <button
-                  key={mt}
-                  onClick={() => setLedgerType(mt)}
-                  className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                    ledgerType === mt ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {mt}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative w-52">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && loadLedger()}
-                  placeholder="Search Roll, Job, Item, PO Desc..."
-                  className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
-                />
+          <div className="shrink-0 bg-white rounded-xl border border-slate-200/90 py-2.5 px-3 shadow-2xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1">
+                {['ALL', 'INWARD', 'OUTWARD_ISSUE', 'RETURN', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'WASTAGE', 'OPENING'].map((mt) => (
+                  <button
+                    key={mt}
+                    onClick={() => {
+                      setLedgerType(mt);
+                      ledgerPagination.resetPage();
+                    }}
+                    className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${ledgerType === mt ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                  >
+                    {mt}
+                  </button>
+                ))}
               </div>
-              <button onClick={loadLedger} className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
-                Filter
-              </button>
-              <button
-                type="button"
-                onClick={() => setAiDocsOpen(true)}
-                className="h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5 text-slate-500" />
-                AI Bills
-              </button>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Date:</span>
+                <input
+                  type="date"
+                  value={ledgerDateFrom}
+                  max={ledgerDateTo || undefined}
+                  onChange={(e) => {
+                    setLedgerDateFrom(e.target.value);
+                    ledgerPagination.resetPage();
+                  }}
+                  title="From Date"
+                  className={`${erpControlClass('sm')} w-[132px] font-mono`}
+                />
+                <span className="text-xs text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={ledgerDateTo}
+                  min={ledgerDateFrom || undefined}
+                  onChange={(e) => {
+                    setLedgerDateTo(e.target.value);
+                    ledgerPagination.resetPage();
+                  }}
+                  title="To Date"
+                  className={`${erpControlClass('sm')} w-[132px] font-mono`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const todayIso = new Date().toISOString().slice(0, 10);
+                    setLedgerDateFrom(todayIso);
+                    setLedgerDateTo(todayIso);
+                    ledgerPagination.resetPage();
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-semibold text-indigo-700 cursor-pointer"
+                >
+                  Today
+                </button>
+                {(ledgerDateFrom || ledgerDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLedgerDateFrom('');
+                      setLedgerDateTo('');
+                      ledgerPagination.resetPage();
+                    }}
+                    className="h-8 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                    <ErpSelect
+                      uiSize="sm"
+                      value={ledgerCatCode}
+                      onChange={(e) => {
+                        setLedgerCatCode(e.target.value);
+                        setLedgerSubType('ALL');
+                        ledgerPagination.resetPage();
+                      }}
+                      wrapperClassName="min-w-[165px] max-w-[205px]"
+                    >
+                      <option value="">-- Select Category --</option>
+                      {KEY_CATEGORIES.map((c) => (
+                        <option key={c.code} value={c.code}>{c.name}</option>
+                      ))}
+                    </ErpSelect>
+                    {ledgerSubTypeConfig && (
+                      <ErpSelect
+                        uiSize="sm"
+                        value={ledgerSubType}
+                        onChange={(e) => {
+                          setLedgerSubType(e.target.value);
+                          ledgerPagination.resetPage();
+                        }}
+                        wrapperClassName="min-w-[140px] max-w-[180px]"
+                      >
+                        <option value="ALL">
+                          All {ledgerSubTypeConfig.label} ({ledger.length})
+                        </option>
+                        {ledgerSubTypeConfig.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt} ({ledgerSubTypeCounts[opt] ?? 0})
+                          </option>
+                        ))}
+                      </ErpSelect>
+                    )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 justify-end">
+                    <div className="relative w-44 sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && ledgerCatCode && loadLedger()}
+                        placeholder="Search Roll, Job, Item, PO Desc..."
+                        className={`${erpControlClass('sm')} w-full pl-8 pr-2.5`}
+                      />
+                    </div>
+                      <button
+                        type="button"
+                        disabled={!ledgerCatCode}
+                        onClick={() => loadLedger()}
+                        className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Filter
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAiDocsOpen(true)}
+                        className="h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-slate-500" />
+                        AI Bills
+                      </button>
+              </div>
             </div>
           </div>
 
-          <ErpTableCard pagination={ledgerPagination} itemLabel="ledger entries">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead className={ERP_STICKY_THEAD_CLS}>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                  <th className="py-2.5 px-3 font-semibold">Date</th>
-                  <th className="py-2.5 px-3 font-semibold">Type</th>
-                  <th className="py-2.5 px-3 font-semibold">Item &amp; Roll No</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Delta Kg</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Item Closing Kg</th>
-                  <th className="py-2.5 px-3 font-semibold">Vendor / Dept / Job</th>
-                  {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
-                  <th className="py-2.5 px-3 font-semibold">By</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {loading ? (
-                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">Loading ledger entries...</td></tr>
-                ) : ledgerPagination.pagedItems.length === 0 ? (
-                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">No ledger movements found.</td></tr>
-                ) : (
-                  ledgerPagination.pagedItems.map((l) => {
-                    const delta = Number(l.deltaNetKg);
-                    const badge =
-                      l.movementType === 'INWARD' || l.movementType === 'PRODUCTION_OUTPUT'
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : l.movementType === 'RETURN'
-                          ? 'bg-teal-50 text-teal-700'
-                          : l.movementType === 'OUTWARD_ISSUE' || l.movementType === 'PRODUCTION_CONSUME'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-slate-100 text-slate-700';
-                    return (
-                      <tr key={l.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.entryDate.slice(0, 10)}</td>
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${badge}`}>
-                            {l.movementType}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-900">{l.item.displayName}</div>
-                          {l.stockUnit?.poReceipts?.[0]?.poItem?.descriptionOverride &&
-                            l.stockUnit.poReceipts[0].poItem.descriptionOverride !== l.item.displayName && (
-                              <div className="text-[10px] text-sky-700 font-medium">
-                                PO: {l.stockUnit.poReceipts[0].poItem.descriptionOverride}
-                              </div>
-                            )}
-                          <div className="text-[11px] font-mono text-indigo-600 flex items-center gap-1.5 flex-wrap">
-                            <span>{l.stockUnit?.rollNo || '—'}</span>
-                            {l.stockUnit?.inwardDocument && (
-                              <button
-                                type="button"
-                                onClick={() => void openLedgerBillFile(l.stockUnit!.inwardDocument!.id)}
-                                title={`View Archived Vendor Bill (${l.stockUnit.inwardDocument.fileName})`}
-                                className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-sans text-[10px] font-semibold hover:bg-emerald-100 inline-flex items-center gap-0.5 cursor-pointer"
-                              >
-                                <FileText className="w-2.5 h-2.5" />
-                                Bill
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                        <td className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${delta >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          {delta >= 0 ? `+${delta}` : delta} kg
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">{Number(l.closingNetKg).toLocaleString()} kg</td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600">
-                          {l.vendor?.name || l.departmentCode || '—'}
-                          {l.jobName && <div className="text-[11px] text-slate-400">Job: {l.jobName} {l.usedIn ? `• ${l.usedIn}` : ''}</div>}
-                        </td>
-                        {user.effectiveCanViewRates && (
-                          <td className="py-2.5 px-3 text-right font-mono text-xs">{l.ratePerKg ? `₹${l.ratePerKg}` : '—'}</td>
-                        )}
-                        <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.createdBy?.empCode || 'SEED'}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </ErpTableCard>
-        </div>
+                  {!ledgerCatCode ? (
+                    <CategoryGatePrompt
+                      title="Select a Category (or Sub-Category) to View Movement Ledger"
+                      subtitle="Pick a material category below or from the dropdown above to inspect full INWARD, OUTWARD, RETURN, and OPENING audit history."
+                      icon={<History className="w-5 h-5" />}
+                      onSelectCategory={(code) => {
+                        setLedgerCatCode(code);
+                        setLedgerSubType('ALL');
+                      }}
+                    />
+                  ) : (
+                    <ErpTableCard pagination={ledgerPagination} itemLabel="ledger entries">
+                      <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                        <thead className={ERP_STICKY_THEAD_CLS}>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                            <th className="py-2.5 px-3 font-semibold">Date</th>
+                            <th className="py-2.5 px-3 font-semibold">Type</th>
+                            <th className="py-2.5 px-3 font-semibold">Item &amp; Roll No</th>
+                            <th className="py-2.5 px-3 font-semibold text-right">Delta Kg</th>
+                            <th className="py-2.5 px-3 font-semibold text-right">Item Closing Kg</th>
+                            <th className="py-2.5 px-3 font-semibold">Vendor / Dept / Job</th>
+                            {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Rate</th>}
+                            <th className="py-2.5 px-3 font-semibold">By</th>
+                            {canDeleteLedger && <th className="py-2.5 px-3 font-semibold text-right w-16">Action</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {loading ? (
+                            <tr><td colSpan={canDeleteLedger ? 9 : 8} className="py-8 text-center text-slate-400">Loading ledger entries...</td></tr>
+                          ) : ledgerPagination.pagedItems.length === 0 ? (
+                            <tr><td colSpan={canDeleteLedger ? 9 : 8} className="py-8 text-center text-slate-400">No ledger movements found.</td></tr>
+                          ) : (
+                            ledgerPagination.pagedItems.map((l) => {
+                              const delta = Number(l.deltaNetKg);
+                              const badge =
+                                l.movementType === 'INWARD' || l.movementType === 'PRODUCTION_OUTPUT'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : l.movementType === 'RETURN'
+                                    ? 'bg-teal-50 text-teal-700'
+                                    : l.movementType === 'OUTWARD_ISSUE' || l.movementType === 'PRODUCTION_CONSUME'
+                                      ? 'bg-amber-50 text-amber-700'
+                                      : 'bg-slate-100 text-slate-700';
+                              return (
+                                <tr key={l.id} className="hover:bg-slate-50">
+                                  <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.entryDate.slice(0, 10)}</td>
+                                  <td className="py-2.5 px-3">
+                                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${badge}`}>
+                                      {l.movementType}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-medium text-slate-900">{l.item.displayName}</div>
+                                    {l.stockUnit?.poReceipts?.[0]?.poItem?.descriptionOverride &&
+                                      l.stockUnit.poReceipts[0].poItem.descriptionOverride !== l.item.displayName && (
+                                        <div className="text-[10px] text-sky-700 font-medium">
+                                          PO: {l.stockUnit.poReceipts[0].poItem.descriptionOverride}
+                                        </div>
+                                      )}
+                                    <div className="text-[11px] font-mono text-indigo-600 flex items-center gap-1.5 flex-wrap">
+                                      <span>{l.stockUnit?.rollNo || '—'}</span>
+                                      {l.stockUnit?.inwardDocument && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void openLedgerBillFile(l.stockUnit!.inwardDocument!.id)}
+                                          title={`View Archived Vendor Bill (${l.stockUnit.inwardDocument.fileName})`}
+                                          className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-sans text-[10px] font-semibold hover:bg-emerald-100 inline-flex items-center gap-0.5 cursor-pointer"
+                                        >
+                                          <FileText className="w-2.5 h-2.5" />
+                                          Bill
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${delta >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                    {delta >= 0 ? `+${delta}` : delta} kg
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">{Number(l.closingNetKg).toLocaleString()} kg</td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-600">
+                                    {l.vendor?.name || l.departmentCode || '—'}
+                                    {l.jobName && <div className="text-[11px] text-slate-400">Job: {l.jobName} {l.usedIn ? `• ${l.usedIn}` : ''}</div>}
+                                  </td>
+                                  {user.effectiveCanViewRates && (
+                                    <td className="py-2.5 px-3 text-right font-mono text-xs">{l.ratePerKg ? `₹${l.ratePerKg}` : '—'}</td>
+                                  )}
+                                  <td className="py-2.5 px-3 text-xs font-mono text-slate-500">{l.createdBy?.empCode || 'SEED'}</td>
+                                  {canDeleteLedger && (
+                                    <td className="py-2.5 px-3 text-right">
+                                      {['OPENING', 'INWARD', 'OUTWARD_ISSUE', 'RETURN', 'ADJUSTMENT'].includes(l.movementType) ? (
+                                        <button
+                                          type="button"
+                                          disabled={deletingLedgerId === l.id}
+                                          onClick={() => setPendingDeleteLedger(l)}
+                                          title={`Delete ${l.movementType} entry & adjust balance`}
+                                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      ) : (
+                                        <span
+                                          title={`${l.movementType} is managed by Production / Wastage module`}
+                                          className="text-xs text-slate-300"
+                                        >
+                                          —
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </ErpTableCard>
+                  )}
+              </div>
       )}
 
-      <AiVendorInwardModal
-        open={aiInwardOpen}
-        user={user}
-        allItems={allItems}
-        vendors={vendors}
-        manufacturers={manufacturers}
-        onClose={() => setAiInwardOpen(false)}
-        onSaved={(res) => void handleAiVendorSaved(res)}
-      />
-      <AiVendorDocsModal
-        open={aiDocsOpen}
-        canViewRates={user.effectiveCanViewRates}
-        onClose={() => setAiDocsOpen(false)}
-      />
-    </div>
-  );
+              {pendingDeleteLedger && (
+                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-5 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                        <Trash2 className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Delete {pendingDeleteLedger.movementType} Entry?
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          <span className="font-semibold text-slate-800">{pendingDeleteLedger.item.displayName}</span>
+                          {pendingDeleteLedger.stockUnit?.rollNo && (
+                            <span className="ml-1.5 font-mono text-indigo-600">
+                              ({pendingDeleteLedger.stockUnit.rollNo})
+                            </span>
+                          )}
+                          {' • '}
+                          <span className="font-mono font-semibold">
+                            {Number(pendingDeleteLedger.deltaNetKg) >= 0
+                              ? `+${Number(pendingDeleteLedger.deltaNetKg)}`
+                              : Number(pendingDeleteLedger.deltaNetKg)}{' '}
+                            kg
+                          </span>
+                          {' • '}
+                          <span className="font-mono text-slate-500">
+                            {pendingDeleteLedger.entryDate.slice(0, 10)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-3 py-2.5 text-xs text-amber-900 space-y-1">
+                      {pendingDeleteLedger.movementType === 'OPENING' ? (
+                        <p>
+                          Deleting this entry will reduce this item&apos;s <span className="font-semibold">Opening Balance</span> by{' '}
+                          <span className="font-mono font-semibold">{Math.abs(Number(pendingDeleteLedger.deltaNetKg))} kg</span>, remove the opening roll, and recalculate subsequent Closing balances.
+                        </p>
+                      ) : (
+                        <p>
+                          Deleting this entry will reverse{' '}
+                          <span className="font-mono font-semibold">
+                            {Number(pendingDeleteLedger.deltaNetKg) >= 0
+                              ? `+${Number(pendingDeleteLedger.deltaNetKg)}`
+                              : Number(pendingDeleteLedger.deltaNetKg)}{' '}
+                            kg
+                          </span>{' '}
+                          on live roll stock and recalculate Opening/Closing balances across subsequent ledger &amp; report periods.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(deletingLedgerId)}
+                        onClick={() => setPendingDeleteLedger(null)}
+                        className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(deletingLedgerId)}
+                        onClick={() => void confirmDeleteLedgerEntry()}
+                        className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        {deletingLedgerId === pendingDeleteLedger.id ? 'Deleting...' : 'Delete & Adjust Balance'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <AiVendorInwardModal
+                open={aiInwardOpen}
+                user={user}
+                allItems={allItems}
+                vendors={vendors}
+                manufacturers={manufacturers}
+                onClose={() => setAiInwardOpen(false)}
+                onSaved={(res) => void handleAiVendorSaved(res)}
+              />
+              <AiVendorDocsModal
+                open={aiDocsOpen}
+                canViewRates={user.effectiveCanViewRates}
+                onClose={() => setAiDocsOpen(false)}
+              />
+            </div>
+            );
 }

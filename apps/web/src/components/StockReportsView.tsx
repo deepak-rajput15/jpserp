@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   DEPARTMENT_LABELS,
   KEY_CATEGORIES,
+  buildStockReportCsvRows,
   type DepartmentCode,
 } from '@jps/shared';
 import {
@@ -21,6 +22,8 @@ import {
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpBanner, ErpSelect, erpControlClass } from './erp/ErpFormKit';
 import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { getCategoryUnitMeta } from './erp/PlasticFilmRollsEditor';
+import { RollsDetailsTooltip, type RollTooltipEntry } from './erp/RollsDetailsTooltip';
 
 type PeriodType = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 type YearMode = 'CALENDAR' | 'FY';
@@ -52,9 +55,22 @@ interface StockReportItemRow {
   closingMtr: number;
   openingNos: number;
   closingNos: number;
+  closingRolls?: RollTooltipEntry[];
   txnCount: number;
   avgRatePerKg: number | null;
   closingValueInr: number | null;
+}
+
+function formatClosingUnitsSummary(rolls?: RollTooltipEntry[]): string {
+  if (!rolls || rolls.length === 0) return '';
+  return rolls
+    .map((u) => {
+      const m = Number(u.remainingMtr || 0);
+      const nos = Number(u.remainingNos || 0);
+      const extra = m > 0 ? ` (${m.toLocaleString('en-IN')}m)` : nos > 1 ? ` (${nos} nos)` : '';
+      return `${u.rollNo}: ${Number(u.remainingNetKg).toLocaleString('en-IN')}kg${extra}`;
+    })
+    .join(' | ');
 }
 
 interface TimelineBucketRow {
@@ -199,6 +215,8 @@ export function StockReportsView({ user }: { user: SessionUser }) {
   const [search, setSearch] = useState('');
   const [subTab, setSubTab] = useState<ReportSubTab>('items');
   const [showKpis, setShowKpis] = useState(true);
+  const [showInlineRolls, setShowInlineRolls] = useState(true);
+  const [expandedRollRows, setExpandedRollRows] = useState<Record<string, boolean>>({});
 
   const [report, setReport] = useState<StockReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -283,71 +301,15 @@ export function StockReportsView({ user }: { user: SessionUser }) {
   function handleExportCsv() {
     if (!report) return;
     const includeRates = user.effectiveCanViewRates && report.summary.totalClosingValueInr !== null;
-    const headers = [
-      'KEY #',
-      'Category',
-      'SKU Code',
-      'Specification / Item',
-      'Opening Stock (Kg)',
-      'Purchase Inward (+Kg)',
-      'Production Output (+Kg)',
-      'Store / Dispatch Outward (-Kg)',
-      'Production Consume (-Kg)',
-      'Closing Stock (Kg)',
-      'Opening (Mtr)',
-      'Closing (Mtr)',
-      'Opening (Nos/Rolls)',
-      'Closing (Nos/Rolls)',
-      'Opening Locked',
-      ...(includeRates ? ['Avg Rate (INR/Kg)', 'Closing Value (INR)'] : []),
-    ];
-
-    const lines = [
-      [csvCell(`JPS Cloud ERP — ${report.period.label}`), csvCell(`Range: ${report.period.startDate} to ${report.period.endDate}`)].join(','),
-      headers.map(csvCell).join(','),
-      ...report.rows.map((r) =>
-        [
-          r.keyNumber,
-          r.categoryName,
-          r.skuCode,
-          r.displayName,
-          r.openingKg,
-          r.inwardKg,
-          r.productionInKg,
-          r.outwardKg,
-          r.productionConsumeKg,
-          r.closingKg,
-          r.openingMtr,
-          r.closingMtr,
-          r.openingNos,
-          r.closingNos,
-          r.openingLocked ? 'YES' : 'NO',
-          ...(includeRates ? [r.avgRatePerKg ?? '', r.closingValueInr ?? ''] : []),
-        ]
-          .map(csvCell)
-          .join(',')
-      ),
-      [
-        '',
-        'TOTAL',
-        `${report.summary.itemCount} items`,
-        '',
-        report.summary.totalOpeningKg,
-        report.summary.totalInwardKg,
-        report.summary.totalProductionInKg,
-        report.summary.totalOutwardKg,
-        report.summary.totalProductionConsumeKg,
-        report.summary.totalClosingKg,
-        report.summary.totalOpeningMtr,
-        report.summary.totalClosingMtr,
-        report.summary.totalOpeningNos,
-        report.summary.totalClosingNos,
-        '',
-        ...(includeRates ? ['', report.summary.totalClosingValueInr ?? ''] : []),
-      ]
-        .map(csvCell)
-        .join(','),
-    ];
+    const matrix = buildStockReportCsvRows({
+      periodLabel: report.period.label,
+      startDate: report.period.startDate,
+      endDate: report.period.endDate,
+      rows: report.rows,
+      summary: report.summary,
+      includeRates,
+    });
+    const lines = matrix.map((row) => row.map(csvCell).join(','));
 
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -366,7 +328,9 @@ export function StockReportsView({ user }: { user: SessionUser }) {
 
     const rowsHtml = report.rows
       .map(
-        (r, idx) => `
+        (r, idx) => {
+          const rollsSummary = formatClosingUnitsSummary(r.closingRolls);
+          return `
       <tr>
         <td style="text-align:center;">${idx + 1}</td>
         <td><strong>${escapeHtml(r.displayName)}</strong><br/><span style="color:#64748b;font-size:10px;">${escapeHtml(r.skuCode)} • ${escapeHtml(r.categoryName)}</span></td>
@@ -376,13 +340,14 @@ export function StockReportsView({ user }: { user: SessionUser }) {
         <td style="text-align:right;color:#b45309;">-${fmtKg(r.outwardKg)}</td>
         <td style="text-align:right;color:#c2410c;">-${fmtKg(r.productionConsumeKg)}</td>
         <td style="text-align:right;font-weight:700;color:#1e293b;">${fmtKg(r.closingKg)}</td>
-        <td style="text-align:right;">${r.closingNos || '—'}</td>
+        <td style="text-align:right;">${r.closingNos || '—'}${rollsSummary ? `<br/><span style="color:#475569;font-size:9px;font-family:monospace;">${escapeHtml(rollsSummary)}</span>` : ''}</td>
         ${
           includeRates
             ? `<td style="text-align:right;">${r.closingValueInr != null ? `₹${fmtInr(r.closingValueInr)}` : '—'}</td>`
             : ''
         }
-      </tr>`
+      </tr>`;
+        }
       )
       .join('');
 
@@ -430,7 +395,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
         <th>Item / SKU / Category</th>
         <th style="text-align:right;">Opening (Kg)</th>
         <th style="text-align:right;">Purchase In (+)</th>
-        <th style="text-align:right;">Prod Out (+)</th>
+        <th style="text-align:right;">Balance Return (+)</th>
         <th style="text-align:right;">Dispatch/Out (-)</th>
         <th style="text-align:right;">Prod Use (-)</th>
         <th style="text-align:right;">Closing (Kg)</th>
@@ -713,13 +678,29 @@ export function StockReportsView({ user }: { user: SessionUser }) {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowKpis((s) => !s)}
-            className="h-7 px-2 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-slate-600 cursor-pointer"
-          >
-            {showKpis ? 'Compact Table View' : 'Show Summary Cards'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {subTab === 'items' && (
+              <button
+                type="button"
+                onClick={() => setShowInlineRolls((s) => !s)}
+                className={`h-7 px-2.5 rounded-md border text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
+                  showInlineRolls
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                {showInlineRolls ? 'Hide Roll / Drum Chips' : 'Show Roll / Drum Chips'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowKpis((s) => !s)}
+              className="h-7 px-2 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-slate-600 cursor-pointer"
+            >
+              {showKpis ? 'Compact Table View' : 'Show Summary Cards'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -753,7 +734,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 +{fmtKg(totalInKg)} kg
               </span>
               <span className="text-[10px] text-emerald-100 truncate">
-                GRN {fmtKg(report?.summary.totalInwardKg ?? 0)} • Prod {fmtKg(report?.summary.totalProductionInKg ?? 0)}
+                GRN {fmtKg(report?.summary.totalInwardKg ?? 0)} • Bal Ret {fmtKg(report?.summary.totalProductionInKg ?? 0)}
               </span>
             </div>
           </div>
@@ -768,7 +749,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 -{fmtKg(totalOutKg)} kg
               </span>
               <span className="text-[10px] text-amber-50 truncate">
-                Out {fmtKg(report?.summary.totalOutwardKg ?? 0)} • Use {fmtKg(report?.summary.totalProductionConsumeKg ?? 0)}
+                Out {fmtKg(report?.summary.totalOutwardKg ?? 0)} • Prod Use {fmtKg(report?.summary.totalProductionConsumeKg ?? 0)}
               </span>
             </div>
           </div>
@@ -860,11 +841,11 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 <th className="py-2 px-2.5 font-semibold">Category</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-indigo-700">Opening</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-emerald-700">Inward (+)</th>
-                <th className="py-2 px-2.5 font-semibold text-right text-teal-700">Prod Out (+)</th>
+                <th className="py-2 px-2.5 font-semibold text-right text-teal-700">Balance Return (+)</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-amber-700">Outward (-)</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-orange-700">Prod Use (-)</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-blue-700">Closing</th>
-                <th className="py-2 px-2.5 font-semibold text-right">Mtr / Nos</th>
+                <th className="py-2 px-2.5 font-semibold text-right">Rolls / Drums &amp; Mtr</th>
                 {user.effectiveCanViewRates && (
                   <th className="py-2 px-2.5 font-semibold text-right">Est. Value</th>
                 )}
@@ -884,7 +865,29 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                   </td>
                 </tr>
               ) : (
-                itemsPagination.pagedItems.map((r) => (
+                itemsPagination.pagedItems.map((r, rowIdx) => {
+                  const uMeta = getCategoryUnitMeta(r.categoryCode);
+                  const rolls = r.closingRolls ?? [];
+                  const lotCount = rolls.length > 0 ? rolls.length : r.closingNos;
+                  const concisePlural = uMeta.singular === 'Piece' ? 'Pieces' : `${uMeta.singular}s`;
+                  const unitLabel = lotCount === 1 ? uMeta.singular : concisePlural;
+                  const primaryUnitText =
+                    lotCount > 0
+                      ? `${lotCount.toLocaleString('en-IN')} ${unitLabel}${
+                          rolls.length > 0 && r.closingNos > rolls.length
+                            ? ` (${r.closingNos} nos)`
+                            : ''
+                        }`
+                      : r.closingNos > 0
+                        ? `${r.closingNos.toLocaleString('en-IN')} ${unitLabel}`
+                        : '';
+                  const secondaryMtrText =
+                    r.closingMtr > 0 ? `${r.closingMtr.toLocaleString('en-IN')} m` : undefined;
+                  const isRowExpanded = Boolean(expandedRollRows[r.itemId]);
+                  const visibleChips = isRowExpanded ? rolls : rolls.slice(0, 3);
+                  const hiddenChipCount = Math.max(0, rolls.length - visibleChips.length);
+
+                  return (
                   <tr key={r.itemId} className="hover:bg-slate-50/90">
                     <td className="py-1.5 px-2.5 leading-tight">
                       <div className="font-semibold text-slate-900 flex items-center gap-1">
@@ -909,6 +912,49 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                                 PO: {d}
                               </span>
                             ))}
+                        </div>
+                      )}
+                      {showInlineRolls && rolls.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {visibleChips.map((u) => {
+                            const m = Number(u.remainingMtr || 0);
+                            const nos = Number(u.remainingNos || 0);
+                            return (
+                              <span
+                                key={u.id}
+                                className="px-1.5 py-0.5 rounded bg-indigo-50/80 border border-indigo-200/80 text-[9.5px] font-mono text-indigo-900"
+                              >
+                                {u.rollNo}: {Number(u.remainingNetKg).toLocaleString('en-IN')}kg
+                                {m > 0
+                                  ? ` · ${m.toLocaleString('en-IN')}m`
+                                  : nos > 1
+                                    ? ` · ${nos} nos`
+                                    : ''}
+                              </span>
+                            );
+                          })}
+                          {hiddenChipCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedRollRows((prev) => ({ ...prev, [r.itemId]: true }))
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 border border-slate-200 text-[9.5px] font-semibold text-indigo-700 cursor-pointer"
+                            >
+                              +{hiddenChipCount} more
+                            </button>
+                          )}
+                          {isRowExpanded && rolls.length > 3 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedRollRows((prev) => ({ ...prev, [r.itemId]: false }))
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9.5px] font-medium text-slate-600 cursor-pointer"
+                            >
+                              less
+                            </button>
+                          )}
                         </div>
                       )}
                     </td>
@@ -936,11 +982,15 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                       {fmtKg(r.closingKg)} kg
                     </td>
                     <td className="py-1.5 px-2.5 text-right text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
-                      {r.closingMtr > 0
-                        ? `${r.closingMtr.toLocaleString('en-IN')} m`
-                        : r.closingNos > 0
-                          ? `${r.closingNos.toLocaleString('en-IN')} nos`
-                          : '—'}
+                      <RollsDetailsTooltip
+                        rolls={rolls}
+                        primaryText={primaryUnitText}
+                        secondaryText={secondaryMtrText}
+                        unitLabel={uMeta.singular}
+                        totalKg={r.closingKg}
+                        totalMtr={r.closingMtr}
+                        rowIdx={rowIdx}
+                      />
                     </td>
                     {user.effectiveCanViewRates && (
                       <td className="py-1.5 px-2.5 text-right font-mono text-slate-700 whitespace-nowrap tabular-nums">
@@ -948,7 +998,8 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                       </td>
                     )}
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -981,9 +1032,9 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 </th>
                 <th className="py-2 px-2.5 font-semibold text-right text-indigo-700">Opening Stock</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-emerald-700">Purchase In (+)</th>
-                <th className="py-2 px-2.5 font-semibold text-right text-teal-700">Prod Output (+)</th>
+                <th className="py-2 px-2.5 font-semibold text-right text-teal-700">Balance Return (+)</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-amber-700">Outward / Dispatch (-)</th>
-                <th className="py-2 px-2.5 font-semibold text-right text-orange-700">Prod Consume (-)</th>
+                <th className="py-2 px-2.5 font-semibold text-right text-orange-700">Prod Use (-)</th>
                 <th className="py-2 px-2.5 font-semibold text-right text-blue-700">Closing Stock</th>
                 <th className="py-2 px-2.5 font-semibold text-right">Entries</th>
               </tr>

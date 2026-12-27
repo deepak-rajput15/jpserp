@@ -253,22 +253,22 @@ export async function generateStockReport(params: {
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OPENING' THEN sl.delta_net_kg ELSE 0 END) AS init_opening_kg,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'INWARD' THEN sl.delta_net_kg ELSE 0 END) AS inward_kg,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type IN ('PRODUCTION_OUTPUT', 'WASTAGE', 'RETURN') OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg > 0)) THEN sl.delta_net_kg ELSE 0 END) AS prod_in_kg,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' THEN ABS(sl.delta_net_kg) ELSE 0 END) AS outward_kg,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg < 0)) THEN ABS(sl.delta_net_kg) ELSE 0 END) AS prod_consume_kg,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' AND COALESCE(sl.department_code::text, '') NOT IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING') THEN ABS(sl.delta_net_kg) ELSE 0 END) AS outward_kg,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'OUTWARD_ISSUE' AND sl.department_code::text IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING')) OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg < 0)) THEN ABS(sl.delta_net_kg) ELSE 0 END) AS prod_consume_kg,
 
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date < ${startDate}::date THEN sl.delta_mtr ELSE 0 END) AS carried_before_mtr,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OPENING' THEN sl.delta_mtr ELSE 0 END) AS init_opening_mtr,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'INWARD' THEN sl.delta_mtr ELSE 0 END) AS inward_mtr,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type IN ('PRODUCTION_OUTPUT', 'WASTAGE', 'RETURN') OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_mtr > 0)) THEN sl.delta_mtr ELSE 0 END) AS prod_in_mtr,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' THEN ABS(sl.delta_mtr) ELSE 0 END) AS outward_mtr,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_mtr < 0)) THEN ABS(sl.delta_mtr) ELSE 0 END) AS prod_consume_mtr,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' AND COALESCE(sl.department_code::text, '') NOT IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING') THEN ABS(sl.delta_mtr) ELSE 0 END) AS outward_mtr,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'OUTWARD_ISSUE' AND sl.department_code::text IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING')) OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_mtr < 0)) THEN ABS(sl.delta_mtr) ELSE 0 END) AS prod_consume_mtr,
 
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date < ${startDate}::date THEN sl.delta_nos ELSE 0 END) AS carried_before_nos,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OPENING' THEN sl.delta_nos ELSE 0 END) AS init_opening_nos,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'INWARD' THEN sl.delta_nos ELSE 0 END) AS inward_nos,
         SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type IN ('PRODUCTION_OUTPUT', 'WASTAGE', 'RETURN') OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_nos > 0)) THEN sl.delta_nos ELSE 0 END) AS prod_in_nos,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' THEN ABS(sl.delta_nos) ELSE 0 END) AS outward_nos,
-        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_nos < 0)) THEN ABS(sl.delta_nos) ELSE 0 END) AS prod_consume_nos,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND sl.movement_type = 'OUTWARD_ISSUE' AND COALESCE(sl.department_code::text, '') NOT IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING') THEN ABS(sl.delta_nos) ELSE 0 END) AS outward_nos,
+        SUM(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date AND (sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'OUTWARD_ISSUE' AND sl.department_code::text IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING')) OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_nos < 0)) THEN ABS(sl.delta_nos) ELSE 0 END) AS prod_consume_nos,
 
         COUNT(CASE WHEN (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${startDate}::date AND ${endDate}::date THEN 1 END) AS txn_count
       FROM stock_ledgers sl
@@ -587,8 +587,8 @@ export async function generateStockReport(params: {
         COALESCE(SUM(CASE WHEN sl.movement_type = 'OPENING' THEN sl.delta_net_kg ELSE 0 END), 0)::text AS init_opening_kg,
         COALESCE(SUM(CASE WHEN sl.movement_type = 'INWARD' THEN sl.delta_net_kg ELSE 0 END), 0)::text AS inward_kg,
         COALESCE(SUM(CASE WHEN sl.movement_type IN ('PRODUCTION_OUTPUT', 'WASTAGE', 'RETURN') OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg > 0) THEN sl.delta_net_kg ELSE 0 END), 0)::text AS prod_in_kg,
-        COALESCE(SUM(CASE WHEN sl.movement_type = 'OUTWARD_ISSUE' THEN ABS(sl.delta_net_kg) ELSE 0 END), 0)::text AS outward_kg,
-        COALESCE(SUM(CASE WHEN sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg < 0) THEN ABS(sl.delta_net_kg) ELSE 0 END), 0)::text AS prod_consume_kg,
+        COALESCE(SUM(CASE WHEN sl.movement_type = 'OUTWARD_ISSUE' AND COALESCE(sl.department_code::text, '') NOT IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING') THEN ABS(sl.delta_net_kg) ELSE 0 END), 0)::text AS outward_kg,
+        COALESCE(SUM(CASE WHEN sl.movement_type = 'PRODUCTION_CONSUME' OR (sl.movement_type = 'OUTWARD_ISSUE' AND sl.department_code::text IN ('EXTRUSION_LOOMS', 'LAMINATION_PRINTING', 'CUTTING_STITCHING')) OR (sl.movement_type = 'ADJUSTMENT' AND sl.delta_net_kg < 0) THEN ABS(sl.delta_net_kg) ELSE 0 END), 0)::text AS prod_consume_kg,
         COUNT(*)::bigint AS txn_count
       FROM stock_ledgers sl
       WHERE sl.item_id IN (${idArraySql})
@@ -653,8 +653,60 @@ export async function generateStockReport(params: {
     createdByName: string | null;
   }> = [];
 
+  const closingRollsMap = new Map<
+    string,
+    Array<{
+      id: string;
+      rollNo: string;
+      remainingNetKg: number;
+      remainingMtr: number;
+      remainingNos: number;
+    }>
+  >();
+
   if (matchedItemIds.length > 0) {
     const idArraySql = Prisma.join(matchedItemIds.map((id) => Prisma.sql`${id}`));
+
+    const unitClosingRows = await prisma.$queryRaw<
+      Array<{
+        item_id: string;
+        stock_unit_id: string;
+        roll_no: string;
+        unit_net_kg: string;
+        unit_mtr: string;
+        unit_nos: bigint;
+      }>
+    >`
+      SELECT
+        sl.item_id,
+        su.id AS stock_unit_id,
+        su.roll_no,
+        SUM(sl.delta_net_kg)::text AS unit_net_kg,
+        SUM(sl.delta_mtr)::text AS unit_mtr,
+        GREATEST(SUM(sl.delta_nos), 0)::bigint AS unit_nos
+      FROM stock_ledgers sl
+      JOIN stock_units su ON su.id = sl.stock_unit_id
+      WHERE sl.item_id IN (${idArraySql})
+        AND (sl.entry_date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date <= ${endDate}::date
+      GROUP BY sl.item_id, su.id, su.roll_no
+      HAVING SUM(sl.delta_net_kg) > 0.001
+    `;
+
+    for (const ur of unitClosingRows) {
+      const list = closingRollsMap.get(ur.item_id) ?? [];
+      list.push({
+        id: ur.stock_unit_id,
+        rollNo: ur.roll_no,
+        remainingNetKg: round3(Number(ur.unit_net_kg)),
+        remainingMtr: round2(Number(ur.unit_mtr)),
+        remainingNos: Number(ur.unit_nos),
+      });
+      closingRollsMap.set(ur.item_id, list);
+    }
+    for (const list of closingRollsMap.values()) {
+      list.sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+    }
+
     const mRows = await prisma.$queryRaw<
       Array<{
         id: string;
@@ -731,12 +783,17 @@ export async function generateStockReport(params: {
     }));
   }
 
+  const enrichedRows = allMapped.map((r) => ({
+    ...r,
+    closingRolls: closingRollsMap.get(r.itemId) ?? [],
+  }));
+
   return {
     period,
     timelineUnit: useMonthlyBuckets ? ('MONTH' as const) : ('DAY' as const),
     summary,
     categorySummary,
-    rows: allMapped,
+    rows: enrichedRows,
     timeline,
     periodMovements,
   };

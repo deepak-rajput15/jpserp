@@ -11,6 +11,7 @@ export function RollsDetailsTooltip({
   rolls,
   primaryText,
   secondaryText,
+  unitLabel = 'Roll',
   totalKg,
   totalMtr = 0,
   rowIdx,
@@ -18,6 +19,7 @@ export function RollsDetailsTooltip({
   rolls?: RollTooltipEntry[];
   primaryText?: string;
   secondaryText?: string;
+  unitLabel?: string;
   totalKg: number;
   totalMtr?: number;
   rowIdx: number;
@@ -69,7 +71,7 @@ export function RollsDetailsTooltip({
           } w-80 p-2.5 rounded-xl bg-slate-900 text-white shadow-xl border border-slate-700/80 z-30 opacity-0 invisible pointer-events-none group-hover:opacity-100 group-hover:visible transition-all text-left`}
         >
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300 pb-1.5 mb-1.5 border-b border-slate-700/80 flex items-center justify-between gap-2">
-            <span>Roll Details ({list.length})</span>
+            <span>{unitLabel} Details ({list.length})</span>
             <span className="font-mono text-emerald-300 whitespace-nowrap">
               {totalKg.toLocaleString()} kg
               {totalMtr > 0 ? ` • ${totalMtr.toLocaleString()} m` : ''}
@@ -80,7 +82,7 @@ export function RollsDetailsTooltip({
               <thead>
                 <tr className="text-[9.5px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
                   <th className="py-1 pr-1.5 text-left font-semibold">#</th>
-                  <th className="py-1 px-1.5 text-left font-semibold">Roll No</th>
+                  <th className="py-1 px-1.5 text-left font-semibold">{unitLabel} No</th>
                   <th className="py-1 px-1.5 text-right font-semibold">Net Wt</th>
                   <th className="py-1 pl-1.5 text-right font-semibold">
                     {hasAnyMtr ? 'Length' : 'Nos'}
