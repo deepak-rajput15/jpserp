@@ -12,9 +12,10 @@ import {
   updateItemSchema,
   valuationTypeSchema,
 } from '@jps/shared';
+import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
-import { computeItemValuationsBatch } from '../lib/itemValuation.js';
+import { computeItemValuationsBatch, toCompactValuation } from '../lib/itemValuation.js';
 import { upsertBagBomSpecTx } from '../lib/wipEngine.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
@@ -83,13 +84,14 @@ export async function masterRoutes(app: FastifyInstance) {
         categoryCode?: string;
         group?: 'RM' | 'WIP' | 'FG';
         q?: string;
+        search?: string;
         limit?: string;
         valuationType?: string;
         valuationFromDate?: string;
       };
 
       const limit = Math.min(Number(query.limit ?? 200) || 200, 2000);
-      const q = query.q?.trim();
+      const q = (query.q ?? query.search)?.trim();
       const aliasMatchRows = q
         ? await prisma.$queryRaw<Array<{ id: string }>>`
             SELECT id FROM items
@@ -157,11 +159,14 @@ export async function masterRoutes(app: FastifyInstance) {
                 : undefined,
           }
         );
-        const enriched = items.map((it) => ({
-          ...it,
-          valuation: valMap.get(it.id) ?? null,
-          valuationRate: valMap.get(it.id)?.selectedRate ?? null,
-        }));
+        const enriched = items.map((it) => {
+          const v = valMap.get(it.id);
+          return {
+            ...it,
+            valuation: toCompactValuation(v),
+            valuationRate: v?.selectedRate ?? null,
+          };
+        });
         return replyWithRateMask(reply, request.user, { items: enriched });
       }
 
@@ -550,6 +555,31 @@ export async function masterRoutes(app: FastifyInstance) {
       const existing = await prisma.item.findUnique({ where: { id } });
       if (!existing) return reply.status(404).send({ error: 'Item not found' });
 
+      // L-2: Prevent deactivating items with active stock or open PO/Customer Orders
+      const [activeStockCount, openPoItemCount, openOrderItemCount] = await Promise.all([
+        prisma.stockUnit.count({
+          where: { itemId: id, status: { in: ['IN_STOCK', 'PARTIAL'] }, remainingNetKg: { gt: 0 } },
+        }),
+        prisma.purchaseOrderItem.count({
+          where: {
+            itemId: id,
+            pendingQty: { gt: 0 },
+            po: { status: { notIn: ['COMPLETED', 'CANCELLED'] } },
+          },
+        }),
+        prisma.customerOrderItem.count({
+          where: {
+            itemId: id,
+            order: { status: { notIn: ['COMPLETED', 'CANCELLED'] } },
+          },
+        }),
+      ]);
+      if (activeStockCount > 0 || openPoItemCount > 0 || openOrderItemCount > 0) {
+        return reply.status(409).send({
+          error: `Cannot deactivate item while in use (${activeStockCount} active stock units, ${openPoItemCount} open PO lines, ${openOrderItemCount} open order lines).`,
+        });
+      }
+
       await prisma.item.update({ where: { id }, data: { isActive: false } });
       await recordAuditLog(prisma, {
         userId: request.user.userId,
@@ -580,11 +610,24 @@ export async function masterRoutes(app: FastifyInstance) {
     }
   );
 
-  // DEFINE SKU preview helper endpoint
+  // DEFINE SKU preview helper endpoint (L-4: Zod validated)
+  const defineSkuPreviewSchema = z.object({
+    product: z.string().min(1).max(10),
+    layerType: z.string().min(1).max(10),
+    polymer: z.string().min(1).max(10),
+    colorStyle: z.string().min(1).max(10),
+    lamination: z.string().min(1).max(10),
+    form: z.string().min(1).max(10),
+    bottomType: z.string().min(1).max(10),
+    topType: z.string().min(1).max(10),
+  });
   app.post('/api/v1/sku/preview', { preHandler: [app.authenticate] }, async (request, reply) => {
-    const body = request.body as Parameters<typeof buildDefineSku>[0];
+    const parsed = defineSkuPreviewSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid DEFINE SKU parameters', details: parsed.error.flatten() });
+    }
     try {
-      const sku = buildDefineSku(body);
+      const sku = buildDefineSku(parsed.data as Parameters<typeof buildDefineSku>[0]);
       return reply.send({ sku });
     } catch {
       return reply.status(400).send({ error: 'Invalid DEFINE SKU parameters' });

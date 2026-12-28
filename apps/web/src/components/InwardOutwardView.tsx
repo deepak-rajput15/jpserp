@@ -664,6 +664,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
         const { blob } = await apiFetchBlob(`/api/v1/inventory/ai-inward/docs/${docId}/file`);
         const url = URL.createObjectURL(blob);
         window.open(url, '_blank', 'noopener,noreferrer');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       } catch (e) {
         setBanner({ type: 'err', text: e instanceof Error ? e.message : 'Failed to open archived vendor bill' });
       }

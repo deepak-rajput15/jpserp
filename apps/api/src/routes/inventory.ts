@@ -10,7 +10,7 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
-import { computeItemValuationsBatch } from '../lib/itemValuation.js';
+import { computeItemValuationsBatch, toCompactValuation } from '../lib/itemValuation.js';
 import { deleteStockLedgerEntry } from '../lib/ledgerDelete.js';
 import { generateStockReport, resolveReportPeriod } from '../lib/stockReport.js';
 import { replyWithRateMask, requireModule, requirePermission } from '../plugins/auth.js';
@@ -113,19 +113,19 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ), 0)::text AS outward_net_kg,
           COALESCE((
             SELECT SUM(su.remaining_net_kg) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
           ), 0)::text AS current_net_kg,
           COALESCE((
             SELECT SUM(su.remaining_mtr) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
           ), 0)::text AS current_mtr,
           COALESCE((
             SELECT SUM(su.remaining_nos) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
           ), 0) AS current_nos,
           COALESCE((
             SELECT COUNT(*) FROM stock_units su
-            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL') ${suFromCond} ${suToCond}
+            WHERE su.item_id = i.id AND su.status IN ('IN_STOCK', 'PARTIAL')
           ), 0) AS active_units
         FROM items i
         JOIN categories c ON c.id = i.category_id
@@ -195,11 +195,14 @@ export async function inventoryRoutes(app: FastifyInstance) {
           }
         );
         return replyWithRateMask(reply, request.user, {
-          stock: filtered.map((r) => ({
-            ...r,
-            valuation: valMap.get(r.itemId) ?? null,
-            valuationRate: valMap.get(r.itemId)?.selectedRate ?? null,
-          })),
+          stock: filtered.map((r) => {
+            const v = valMap.get(r.itemId);
+            return {
+              ...r,
+              valuation: toCompactValuation(v),
+              valuationRate: v?.selectedRate ?? null,
+            };
+          }),
         });
       }
 
@@ -319,11 +322,14 @@ export async function inventoryRoutes(app: FastifyInstance) {
           }
         );
         return replyWithRateMask(reply, request.user, {
-          units: units.map((u) => ({
-            ...u,
-            valuation: valMap.get(u.itemId) ?? null,
-            valuationRate: valMap.get(u.itemId)?.selectedRate ?? null,
-          })),
+          units: units.map((u) => {
+            const v = valMap.get(u.itemId);
+            return {
+              ...u,
+              valuation: toCompactValuation(v),
+              valuationRate: v?.selectedRate ?? null,
+            };
+          }),
         });
       }
 

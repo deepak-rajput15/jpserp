@@ -217,8 +217,9 @@ export async function productionRoutes(app: FastifyInstance) {
           consumeNos: number;
         }> = [];
 
-        // Step A: Lock and consume every input StockUnit
-        for (const inp of d.inputs) {
+        // Step A: Lock all input StockUnits in deterministic sorted ID order (prevents 40P01 deadlocks)
+        const sortedInputs = [...d.inputs].sort((a, b) => a.stockUnitId.localeCompare(b.stockUnitId));
+        for (const inp of sortedInputs) {
           const locked = await tx.$queryRaw<
             Array<{
               id: string;

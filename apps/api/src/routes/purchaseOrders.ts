@@ -677,6 +677,9 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         include: { items: true },
       });
       if (!existing) return reply.status(404).send({ error: 'Purchase Order not found' });
+      if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
+        return reply.status(409).send({ error: `Purchase Order is already ${existing.status}` });
+      }
       if (existing.items.some((i) => Number(i.receivedQty) > 0)) {
         return reply.status(409).send({ error: 'Cannot cancel PO after receipts have been logged' });
       }
@@ -684,6 +687,14 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
       const updated = await prisma.purchaseOrder.update({
         where: { id },
         data: { status: 'CANCELLED' },
+      });
+      await recordAuditLog(prisma, {
+        userId: request.user.userId,
+        action: 'PO_CANCEL',
+        entityType: 'PURCHASE_ORDER',
+        entityId: id,
+        before: { status: existing.status, poNumber: existing.poNumber },
+        after: { status: 'CANCELLED' },
       });
       return reply.send({ purchaseOrder: updated });
     }

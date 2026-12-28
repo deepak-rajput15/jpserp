@@ -11,7 +11,7 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
-import { computeItemValuationsBatch } from '../lib/itemValuation.js';
+import { computeItemValuationsBatch, toCompactValuation } from '../lib/itemValuation.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
 function normalizeSuppliedCategories(roles: readonly string[], codes?: readonly string[]): string[] {
@@ -83,11 +83,14 @@ export async function partyRoutes(app: FastifyInstance) {
           });
           const enrichedParties = parties.map((p) => ({
             ...p,
-            vendorRates: p.vendorRates.map((vr) => ({
-              ...vr,
-              valuation: valMap.get(vr.itemId) ?? null,
-              valuationRate: valMap.get(vr.itemId)?.selectedRate ?? null,
-            })),
+            vendorRates: p.vendorRates.map((vr) => {
+              const v = valMap.get(vr.itemId);
+              return {
+                ...vr,
+                valuation: toCompactValuation(v),
+                valuationRate: v?.selectedRate ?? null,
+              };
+            }),
           }));
           return replyWithRateMask(reply, request.user, { parties: enrichedParties });
         }

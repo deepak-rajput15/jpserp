@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { VALUATION_META_BY_CODE, type ValuationType } from '@jps/shared';
 import { prisma } from './prisma.js';
-import { computeItemValuationsBatch } from './itemValuation.js';
+import { computeItemValuationsBatch, toCompactValuation } from './itemValuation.js';
 
 export type ReportPeriodType = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type YearMode = 'CALENDAR' | 'FY';
@@ -440,7 +440,7 @@ export async function generateStockReport(params: {
         avgRatePerKg,
         valuationRate: avgRatePerKg,
         valuationSource: allowRates ? itemVal?.selectedSource ?? null : null,
-        valuation: allowRates ? itemVal : null,
+        valuation: allowRates ? toCompactValuation(itemVal) : null,
         closingValueInr,
       };
     })

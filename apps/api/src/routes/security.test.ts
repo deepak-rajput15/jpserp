@@ -232,4 +232,123 @@ describe('Security, RBAC, Crypto & Rate-Limit Hardening', () => {
     // Legacy plaintext backward compatibility
     assert.equal(decryptSecret('legacy-plain-key'), 'legacy-plain-key');
   });
+
+  it('compresses large JSON payloads (M-5), masks team PII for TIER_3 (M-8), and enforces L-1/L-3/L-4/L-5 guards', async () => {
+    const origUserFindMany = prisma.user.findMany.bind(prisma.user);
+    const origUserFindUnique = prisma.user.findUnique.bind(prisma.user);
+    const origUserCount = prisma.user.count.bind(prisma.user);
+    const origPoFindUnique = prisma.purchaseOrder.findUnique.bind(prisma.purchaseOrder);
+    const origSchedFindUnique = prisma.boppScheduleEntry.findUnique.bind(prisma.boppScheduleEntry);
+    const app = await buildApp();
+    try {
+      const opToken = app.jwt.sign({
+        userId: 'u-op',
+        empCode: 'OPR001',
+        name: 'Store Op',
+        tier: 'TIER_3',
+        departmentId: 'd-store',
+        departmentCode: 'STORE',
+        canViewRates: false,
+      });
+      const ownerToken = app.jwt.sign({
+        userId: 'u-own',
+        empCode: 'OWN001',
+        name: 'Owner',
+        tier: 'TIER_1',
+        departmentId: 'd-admin',
+        departmentCode: 'ACCOUNTS_ADMIN',
+        canViewRates: true,
+      });
+
+      // M-8 + M-5: TIER_3 /team masks other users' PII while keeping own record, and gzip triggers on >=1KB JSON
+      (prisma.user as unknown as Record<string, unknown>).findMany = async () =>
+        Array.from({ length: 12 }, (_, i) => ({
+          id: i === 0 ? 'u-op' : `u-${i}`,
+          empCode: `EMP${i}`,
+          name: `Employee Number ${i} Long Name`,
+          phone: `99990000${String(i).padStart(2, '0')}`,
+          email: `emp${i}@jps.local`,
+          tier: i === 1 ? 'TIER_1' : 'TIER_3',
+          department: { code: 'STORE', name: 'Raw Material & General Store' },
+          designation: 'Operator',
+          bio: 'Private bio note',
+          bloodGroup: 'O+',
+          joiningDate: '2025-01-01',
+          avatarUrl: null,
+        }));
+
+      const teamRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/team',
+        headers: { authorization: `Bearer ${opToken}`, 'accept-encoding': 'gzip' },
+      });
+      assert.equal(teamRes.statusCode, 200);
+      assert.equal(teamRes.headers['content-encoding'], 'gzip');
+      const { gunzipSync } = await import('node:zlib');
+      const teamJson = JSON.parse(gunzipSync(teamRes.rawPayload).toString('utf8'));
+      const self = teamJson.members.find((m: { id: string }) => m.id === 'u-op');
+      const other = teamJson.members.find((m: { id: string }) => m.id === 'u-1');
+      assert.equal(self.phone, '9999000000');
+      assert.equal(other.phone, null);
+      assert.equal(other.email, null);
+      assert.equal(other.bloodGroup, null);
+      assert.equal(other.bio, null);
+
+      // L-1: Cannot suspend the last active TIER_1 Owner
+      (prisma.user as unknown as Record<string, unknown>).findUnique = async () => ({
+        id: 'u-own',
+        tier: 'TIER_1',
+        isActive: true,
+        departmentId: 'd-admin',
+        department: { code: 'ACCOUNTS_ADMIN' },
+      });
+      (prisma.user as unknown as Record<string, unknown>).count = async () => 0;
+      const lastOwnerRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/staff/u-own',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { isActive: false },
+      });
+      assert.equal(lastOwnerRes.statusCode, 409);
+
+      // L-3: Cannot cancel an already COMPLETED PO
+      (prisma.purchaseOrder as unknown as Record<string, unknown>).findUnique = async () => ({
+        id: 'po-1',
+        poNumber: 'PO-1',
+        status: 'COMPLETED',
+        items: [],
+      });
+      const cancelDone = await app.inject({
+        method: 'POST',
+        url: '/api/v1/purchase-orders/po-1/cancel',
+        headers: { authorization: `Bearer ${ownerToken}` },
+      });
+      assert.equal(cancelDone.statusCode, 409);
+
+      // L-4: sku/preview rejects invalid body via Zod
+      const badSku = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sku/preview',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { product: '' },
+      });
+      assert.equal(badSku.statusCode, 400);
+
+      // L-5: DELETE bopp-schedule/:id returns 404 when entry missing
+      (prisma.boppScheduleEntry as unknown as Record<string, unknown>).findUnique = async () => null;
+      const delMissing = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/wip/bopp-schedule/missing-id',
+        headers: { authorization: `Bearer ${ownerToken}` },
+      });
+      assert.equal(delMissing.statusCode, 404);
+    } finally {
+      (prisma.user as unknown as Record<string, unknown>).findMany = origUserFindMany;
+      (prisma.user as unknown as Record<string, unknown>).findUnique = origUserFindUnique;
+      (prisma.user as unknown as Record<string, unknown>).count = origUserCount;
+      (prisma.purchaseOrder as unknown as Record<string, unknown>).findUnique = origPoFindUnique;
+      (prisma.boppScheduleEntry as unknown as Record<string, unknown>).findUnique = origSchedFindUnique;
+      await app.close();
+    }
+  });
 });

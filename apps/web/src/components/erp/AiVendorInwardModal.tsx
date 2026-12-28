@@ -1874,6 +1874,7 @@ export function AiVendorDocsModal({
       const { blob } = await apiFetchBlob(`/api/v1/inventory/ai-inward/docs/${docId}/file`);
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to open archived bill');
     }

@@ -13,6 +13,25 @@ export interface ItemValuationDetail extends ItemValuationSummary {
   recentObservations?: PriceObservation[];
 }
 
+export interface CompactItemValuation {
+  selectedType: ValuationType;
+  selectedRate: number | null;
+  selectedSource: string | null;
+  presentMarketPrice: number | null;
+  marketPriceUpdatedAt: string | null;
+}
+
+export function toCompactValuation(summary?: ItemValuationSummary | null): CompactItemValuation | null {
+  if (!summary) return null;
+  return {
+    selectedType: summary.selectedType,
+    selectedRate: summary.selectedRate,
+    selectedSource: summary.selectedSource,
+    presentMarketPrice: summary.presentMarketPrice,
+    marketPriceUpdatedAt: summary.marketPriceUpdatedAt,
+  };
+}
+
 function toIstYmd(dt: Date | string): string {
   const d = dt instanceof Date ? dt : new Date(dt);
   if (Number.isNaN(d.getTime())) return getValuationIstToday();

@@ -40,6 +40,15 @@ export function setStoredToken(token: string | null) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+function handleUnauthorized(status: number, hadToken: boolean, path: string) {
+  if (status === 401 && hadToken && !path.includes('/auth/login')) {
+    setStoredToken(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('jps-auth-expired'));
+    }
+  }
+}
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -50,9 +59,16 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(apiUrl(path), { ...options, headers });
+  const isAiLongCall = path.includes('/extract') || path.includes('/assistant/');
+  const signal =
+    options.signal ?? (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(isAiLongCall ? 90_000 : 30_000)
+      : undefined);
+
+  const res = await fetch(apiUrl(path), { ...options, headers, signal });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    handleUnauthorized(res.status, Boolean(token), path);
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   const method = (options.method || 'GET').toUpperCase();
@@ -69,8 +85,13 @@ export async function apiFetchBlob(path: string): Promise<{ blob: Blob; filename
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(apiUrl(path), { headers });
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(30_000)
+      : undefined;
+  const res = await fetch(apiUrl(path), { headers, signal });
   if (!res.ok) {
+    handleUnauthorized(res.status, Boolean(token), path);
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Download failed (${res.status})`);
   }

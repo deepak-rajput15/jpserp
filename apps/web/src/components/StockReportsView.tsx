@@ -185,8 +185,10 @@ function fmtInr(n: number): string {
 
 function csvCell(val: string | number | boolean | null | undefined): string {
   const s = val == null ? '' : String(val);
-  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-  return s;
+  // M-2: Neutralize spreadsheet formula injection prefixes (=, +, -, @, tab, CR)
+  const safe = /^[=+\-@\t\r]/.test(s) && !(typeof val === 'number') ? `'${s}` : s;
+  if (/[",\n\r]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 function escapeHtml(text: string | number | null | undefined): string {

@@ -246,6 +246,13 @@ export async function dispatchRoutes(app: FastifyInstance) {
           },
         });
 
+        const fgTotalsAgg = await tx.stockUnit.aggregate({
+          where: { itemId: fgItem.id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+          _sum: { remainingNetKg: true, remainingNos: true },
+        });
+        const fgClosingKg = Number(fgTotalsAgg._sum.remainingNetKg ?? outputNetKg);
+        const fgClosingNos = Number(fgTotalsAgg._sum.remainingNos ?? d.outputBagPcs);
+
         await tx.stockLedger.create({
           data: {
             movementType: 'PRODUCTION_OUTPUT',
@@ -259,9 +266,9 @@ export async function dispatchRoutes(app: FastifyInstance) {
             grossKg: d.outputGrossKg,
             coreKg: d.outputTareKg,
             deltaNetKg: outputNetKg,
-            closingNetKg: outputNetKg,
+            closingNetKg: fgClosingKg,
             deltaNos: d.outputBagPcs,
-            closingNos: d.outputBagPcs,
+            closingNos: fgClosingNos,
             remarks: `Bag conversion output (${d.stage})`,
             createdById: request.user.userId,
           },
@@ -277,7 +284,7 @@ export async function dispatchRoutes(app: FastifyInstance) {
               jobName: d.jobName,
               usedIn: runCode,
               deltaNetKg: -d.wastageKg,
-              closingNetKg: 0,
+              closingNetKg: fgClosingKg,
               remarks: d.wastageType || 'Cutting / Trim Scrap',
               createdById: request.user.userId,
             },
@@ -540,6 +547,10 @@ export async function dispatchRoutes(app: FastifyInstance) {
             },
           });
 
+          const itemAgg = await tx.stockUnit.aggregate({
+            where: { itemId: unit.item_id, status: { in: ['IN_STOCK', 'PARTIAL'] } },
+            _sum: { remainingNetKg: true, remainingNos: true },
+          });
           await tx.stockLedger.create({
             data: {
               movementType: 'OUTWARD_ISSUE',
@@ -551,9 +562,9 @@ export async function dispatchRoutes(app: FastifyInstance) {
               jobName: customer.name,
               challanNo: challanNumber,
               deltaNetKg: -line.netKg,
-              closingNetKg: Math.max(0, remKg),
+              closingNetKg: Number(itemAgg._sum.remainingNetKg ?? Math.max(0, remKg)),
               deltaNos: -line.qtyPcs,
-              closingNos: remNos,
+              closingNos: Number(itemAgg._sum.remainingNos ?? remNos),
               remarks: `Dispatched to ${customer.name} (Vehicle: ${d.vehicleNo || 'N/A'})`,
               createdById: request.user.userId,
             },

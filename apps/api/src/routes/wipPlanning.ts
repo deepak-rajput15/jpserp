@@ -703,7 +703,18 @@ export async function wipPlanningRoutes(app: FastifyInstance) {
 
   app.delete('/api/v1/wip/bopp-schedule/:id', { preHandler: writeGuard }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    await prisma.boppScheduleEntry.delete({ where: { id } }).catch(() => null);
+    const existing = await prisma.boppScheduleEntry.findUnique({ where: { id } });
+    if (!existing) {
+      return reply.status(404).send({ error: 'BOPP schedule entry not found' });
+    }
+    await prisma.boppScheduleEntry.delete({ where: { id } });
+    await recordAuditLog(prisma, {
+      userId: request.user.userId,
+      action: 'BOPP_SCHEDULE_DELETE',
+      entityType: 'BOPP_SCHEDULE',
+      entityId: id,
+      before: { jobName: existing.jobName, numBags: existing.numBags, serialNo: existing.serialNo },
+    });
     return reply.send({ ok: true });
   });
 

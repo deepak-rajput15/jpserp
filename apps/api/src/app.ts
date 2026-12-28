@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import { gzipSync } from 'node:zlib';
 import { authPlugin } from './plugins/auth.js';
 import { authRoutes } from './routes/auth.js';
 import { staffRoutes } from './routes/staff.js';
@@ -59,7 +60,7 @@ export async function buildApp(opts: BuildAppOptions = {}) {
     exposedHeaders: ['Content-Disposition'],
   });
 
-  app.addHook('onSend', async (_request, reply, payload) => {
+  app.addHook('onSend', async (request, reply, payload) => {
     if (!reply.hasHeader('X-Content-Type-Options')) {
       reply.header('X-Content-Type-Options', 'nosniff');
     }
@@ -68,6 +69,39 @@ export async function buildApp(opts: BuildAppOptions = {}) {
     }
     if (!reply.hasHeader('Referrer-Policy')) {
       reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+    if (process.env.NODE_ENV === 'production' && !reply.hasHeader('Strict-Transport-Security')) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    // Built-in gzip compression for large JSON/text payloads (no extra npm dependency)
+    if (
+      payload !== null &&
+      payload !== undefined &&
+      !reply.hasHeader('Content-Encoding') &&
+      reply.statusCode >= 200 &&
+      reply.statusCode < 300
+    ) {
+      const accept = String(request.headers['accept-encoding'] || '');
+      const ctype = String(reply.getHeader('content-type') || '');
+      if (
+        accept.includes('gzip') &&
+        (ctype.includes('application/json') || ctype.includes('text/'))
+      ) {
+        const buf =
+          typeof payload === 'string'
+            ? Buffer.from(payload)
+            : Buffer.isBuffer(payload)
+              ? payload
+              : null;
+        if (buf && buf.length >= 1024) {
+          const gz = gzipSync(buf);
+          reply.header('Content-Encoding', 'gzip');
+          reply.header('Vary', 'Accept-Encoding');
+          reply.removeHeader('content-length');
+          return gz;
+        }
+      }
     }
     return payload;
   });

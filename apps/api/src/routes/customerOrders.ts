@@ -50,59 +50,6 @@ function resolveGeminiConfig(profileKey?: string | null) {
   };
 }
 
-function summarizeUsageRows(
-  rows: ReadonlyArray<{
-    aiMode: string;
-    promptTokens: number;
-    candidatesTokens: number;
-    thoughtsTokens: number;
-    totalTokens: number;
-    estimatedCostUsd: unknown;
-    estimatedCostInr: unknown;
-    latencyMs: number;
-    customerOrderId: string | null;
-  }>
-) {
-  let calls = 0;
-  let aiCalls = 0;
-  let savedOrders = 0;
-  let promptTokens = 0;
-  let candidatesTokens = 0;
-  let thoughtsTokens = 0;
-  let totalTokens = 0;
-  let costUsd = 0;
-  let costInr = 0;
-  let latencySum = 0;
-
-  for (const r of rows) {
-    calls++;
-    if (r.aiMode === 'GEMINI_2_5_FLASH') {
-      aiCalls++;
-      latencySum += r.latencyMs || 0;
-    }
-    if (r.customerOrderId) savedOrders++;
-    promptTokens += r.promptTokens || 0;
-    candidatesTokens += r.candidatesTokens || 0;
-    thoughtsTokens += r.thoughtsTokens || 0;
-    totalTokens += r.totalTokens || 0;
-    costUsd += Number(r.estimatedCostUsd) || 0;
-    costInr += Number(r.estimatedCostInr) || 0;
-  }
-
-  return {
-    calls,
-    aiCalls,
-    savedOrders,
-    avgLatencyMs: aiCalls > 0 ? Math.round(latencySum / aiCalls) : 0,
-    promptTokens,
-    candidatesTokens,
-    thoughtsTokens,
-    totalTokens,
-    costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
-    costInr: round2(costInr),
-  };
-}
-
 async function generateUniqueCustomerCode(
   tx: Prisma.TransactionClient,
   requestedCode: string | undefined,
@@ -209,34 +156,60 @@ export async function customerOrderRoutes(app: FastifyInstance) {
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-      const allLogs = await prisma.aiExtractionLog.findMany({
-        select: {
-          id: true,
-          createdAt: true,
-          aiMode: true,
-          promptTokens: true,
-          candidatesTokens: true,
-          thoughtsTokens: true,
-          totalTokens: true,
-          estimatedCostUsd: true,
-          estimatedCostInr: true,
-          latencyMs: true,
-          customerOrderId: true,
-        },
-      });
+      const aggregateUsage = async (since?: Date) => {
+        const where = since ? { createdAt: { gte: since } } : undefined;
+        const [totals, aiAgg, savedOrders] = await Promise.all([
+          prisma.aiExtractionLog.aggregate({
+            where,
+            _count: { _all: true },
+            _sum: {
+              promptTokens: true,
+              candidatesTokens: true,
+              thoughtsTokens: true,
+              totalTokens: true,
+              estimatedCostUsd: true,
+              estimatedCostInr: true,
+            },
+          }),
+          prisma.aiExtractionLog.aggregate({
+            where: { ...(where || {}), aiMode: 'GEMINI_2_5_FLASH' },
+            _count: { _all: true },
+            _avg: { latencyMs: true },
+          }),
+          prisma.aiExtractionLog.count({
+            where: { ...(where || {}), customerOrderId: { not: null } },
+          }),
+        ]);
+        const costUsd = Number(totals._sum.estimatedCostUsd ?? 0);
+        const costInr = Number(totals._sum.estimatedCostInr ?? 0);
+        return {
+          calls: totals._count._all,
+          aiCalls: aiAgg._count._all,
+          savedOrders,
+          promptTokens: totals._sum.promptTokens ?? 0,
+          candidatesTokens: totals._sum.candidatesTokens ?? 0,
+          thoughtsTokens: totals._sum.thoughtsTokens ?? 0,
+          totalTokens: totals._sum.totalTokens ?? 0,
+          costUsd: Number(costUsd.toFixed(6)),
+          costInr: Number(costInr.toFixed(4)),
+          avgLatencyMs: aiAgg._avg.latencyMs ? Math.round(aiAgg._avg.latencyMs) : 0,
+        };
+      };
 
-      const recentLogs = await prisma.aiExtractionLog.findMany({
-        include: {
-          user: { select: { id: true, name: true, empCode: true } },
-          customerOrder: { select: { id: true, poNumber: true, status: true } },
-          vendorInwardDocument: { select: { id: true, invoiceNumber: true, fileName: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 40,
-      });
-
-      const todayRows = allLogs.filter((l) => l.createdAt >= startOfToday);
-      const monthRows = allLogs.filter((l) => l.createdAt >= startOfMonth);
+      const [todaySummary, monthSummary, allTimeSummary, recentLogs] = await Promise.all([
+        aggregateUsage(startOfToday),
+        aggregateUsage(startOfMonth),
+        aggregateUsage(),
+        prisma.aiExtractionLog.findMany({
+          include: {
+            user: { select: { id: true, name: true, empCode: true } },
+            customerOrder: { select: { id: true, poNumber: true, status: true } },
+            vendorInwardDocument: { select: { id: true, invoiceNumber: true, fileName: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 40,
+        }),
+      ]);
 
       return reply.send({
         pricing: {
@@ -247,9 +220,9 @@ export async function customerOrderRoutes(app: FastifyInstance) {
           aiThinkingBudget: profile.aiThinkingBudget ?? 0,
         },
         summary: {
-          today: summarizeUsageRows(todayRows),
-          thisMonth: summarizeUsageRows(monthRows),
-          allTime: summarizeUsageRows(allLogs),
+          today: todaySummary,
+          thisMonth: monthSummary,
+          allTime: allTimeSummary,
         },
         recentLogs,
       });

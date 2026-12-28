@@ -221,29 +221,33 @@ export async function authRoutes(app: FastifyInstance) {
     return reply.send({ user: serializeSessionUser(updated) });
   });
 
-  // Team Directory visible to all authenticated staff so uploaded profile photos & info are visible across ERP
-  app.get('/api/v1/team', { preHandler: [app.authenticate] }, async (_request, reply) => {
+  // Team Directory visible to all authenticated staff; masks contact/personal PII for TIER_3 operators
+  app.get('/api/v1/team', { preHandler: [app.authenticate] }, async (request, reply) => {
+    const canViewPii = request.user.tier === 'TIER_1' || request.user.tier === 'TIER_2';
     const users = await prisma.user.findMany({
       where: { isActive: true },
       include: { department: { select: { code: true, name: true } } },
       orderBy: [{ tier: 'asc' }, { name: 'asc' }],
     });
     return reply.send({
-      members: users.map((u) => ({
-        id: u.id,
-        empCode: u.empCode,
-        name: u.name,
-        phone: u.phone,
-        email: u.email,
-        tier: u.tier,
-        departmentCode: u.department.code,
-        departmentName: u.department.name,
-        designation: u.designation,
-        bio: u.bio,
-        bloodGroup: u.bloodGroup,
-        joiningDate: u.joiningDate,
-        avatarUrl: u.avatarUrl,
-      })),
+      members: users.map((u) => {
+        const showFull = canViewPii || u.id === request.user.userId;
+        return {
+          id: u.id,
+          empCode: u.empCode,
+          name: u.name,
+          phone: showFull ? u.phone : null,
+          email: showFull ? u.email : null,
+          tier: u.tier,
+          departmentCode: u.department.code,
+          departmentName: u.department.name,
+          designation: u.designation,
+          bio: showFull ? u.bio : null,
+          bloodGroup: showFull ? u.bloodGroup : null,
+          joiningDate: u.joiningDate,
+          avatarUrl: u.avatarUrl,
+        };
+      }),
     });
   });
 }

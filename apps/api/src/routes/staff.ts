@@ -140,6 +140,20 @@ export async function staffRoutes(app: FastifyInstance) {
       }
 
       const d = parsed.data;
+      const nextTier = d.tier ?? before.tier;
+      const nextActive = d.isActive ?? before.isActive;
+      // L-1: Prevent deactivating or demoting the last active TIER_1 Owner account
+      if (before.tier === 'TIER_1' && before.isActive && (nextTier !== 'TIER_1' || !nextActive)) {
+        const otherActiveOwners = await prisma.user.count({
+          where: { tier: 'TIER_1', isActive: true, id: { not: id } },
+        });
+        if (otherActiveOwners === 0) {
+          return reply.status(409).send({
+            error: 'Cannot suspend or demote the last active Owner / Admin (TIER_1) account.',
+          });
+        }
+      }
+
       let departmentId = before.departmentId;
       if (d.departmentCode) {
         const dept = await prisma.department.findUnique({ where: { code: d.departmentCode } });

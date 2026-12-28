@@ -251,6 +251,14 @@ export function App() {
       })
       .catch(() => setStoredToken(null))
       .finally(() => setBooting(false));
+
+    const onAuthExpired = () => {
+      setStoredToken(null);
+      setUser(null);
+      setVoiceAssistantOpen(false);
+    };
+    window.addEventListener('jps-auth-expired', onAuthExpired);
+    return () => window.removeEventListener('jps-auth-expired', onAuthExpired);
   }, []);
 
   useEffect(() => {
