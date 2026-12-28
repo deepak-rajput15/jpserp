@@ -260,7 +260,7 @@ export interface BoppSummaryRow {
   deficitKg: number;
 }
 
-export async function buildWipPlannerSnapshot(prisma: PrismaClient) {
+export async function buildWipPlannerSnapshot(prisma: DbTx) {
   const [
     bomSpecs,
     fabricSpecs,

@@ -126,6 +126,74 @@ const TAB_CONTEXT_LABELS: Record<string, string> = {
   settings: 'Company Profile Settings (/settings)',
 };
 
+const GEMINI_ASR_PRIMARY_MODEL = 'gemini-3.5-transcribe';
+
+let vocabCache: { expiresAt: number; terms: string[] } | null = null;
+
+async function getCachedErpVocabulary(prisma: PrismaClient): Promise<string[]> {
+  if (vocabCache && vocabCache.expiresAt > Date.now()) {
+    return vocabCache.terms;
+  }
+  try {
+    const [staff, parties, categories] = await Promise.all([
+      prisma.user.findMany({ where: { isActive: true }, select: { name: true }, take: 20 }),
+      prisma.party.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { name: 'asc' }, take: 35 }),
+      prisma.category.findMany({ select: { name: true }, take: 25 }),
+    ]);
+    const uniq = new Set<string>();
+    for (const s of staff || []) {
+      const first = String(s.name || '').split(/\s+/)[0];
+      if (first.length >= 3) uniq.add(first);
+    }
+    for (const p of parties || []) {
+      const cleaned = String(p.name || '').replace(/\b(PVT|LTD|PRIVATE|LIMITED|INDIA|ENTERPRISES|INC|LLP)\b\.?/gi, '').trim();
+      if (cleaned.length >= 2 && cleaned.length <= 28) uniq.add(cleaned);
+    }
+    for (const c of categories || []) {
+      const cleaned = String(c.name || '').trim();
+      if (cleaned.length >= 3 && cleaned.length <= 28) uniq.add(cleaned);
+    }
+    const terms = Array.from(uniq).slice(0, 60);
+    vocabCache = { expiresAt: Date.now() + 5 * 60_000, terms };
+    return terms;
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeDomainTranscript(raw: string): string {
+  return raw
+    .replace(/\b(sakata|toyo|hti|uflex|huber|flint)\s+inc\b/gi, '$1 ink')
+    .replace(/\binc\s+(ka|ke|ki|stock|rate|price|type|drum|company)\b/gi, 'ink $1')
+    .replace(/\bbop\s+bags?\b/gi, (m) => (m.toLowerCase().endsWith('s') ? 'BOPP bags' : 'BOPP bag'))
+    .replace(/\bvenders\b/gi, 'vendors')
+    .replace(/\bvender\b/gi, 'vendor')
+    .replace(/\bon\s+board\b/gi, 'onboard')
+    .replace(/\braw\s+meterial\b/gi, 'raw material')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractTranscribePlainText(payload: unknown): { audible: boolean; transcript: string } {
+  const obj = payload as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{ text?: string; audioTranscription?: { text?: string } }>;
+      };
+    }>;
+  };
+  const parts = obj?.candidates?.[0]?.content?.parts || [];
+  const raw = parts
+    .map((p) => (typeof p.audioTranscription?.text === 'string' ? p.audioTranscription.text : typeof p.text === 'string' ? p.text : ''))
+    .join(' ')
+    .trim();
+  const normalized = normalizeDomainTranscript(raw);
+  if (normalized.length < 2 || /^\[(silent|silence|inaudible|noise)\]$/i.test(normalized)) {
+    return { audible: false, transcript: '' };
+  }
+  return { audible: true, transcript: normalized };
+}
+
 export function formatTextForHumanSpeech(rawText: string): string {
   let out = rawText
     .replace(/```[\s\S]*?```/g, '')
@@ -142,6 +210,17 @@ export function formatTextForHumanSpeech(rawText: string): string {
       return `${Number(d)} ${fullMonth} ${y}`;
     })
     .replace(/₹\s*/g, 'rupees ')
+    .replace(/\bGSTIN\b/g, 'G S T number')
+    .replace(/\bBOPP\b/gi, 'B O P P')
+    .replace(/\bWIP\b/g, 'W I P')
+    .replace(/\bGRN\b/g, 'G R N')
+    .replace(/\bGSM\b/gi, 'G S M')
+    .replace(/\bSKU\b/gi, 'S K U')
+    .replace(/\bRBAC\b/gi, 'role access')
+    .replace(/\bETA\b/g, 'estimated time')
+    .replace(/\bFG\b/g, 'finished goods')
+    .replace(/\bPOs\b/g, 'P Os')
+    .replace(/\bPO\b/g, 'P O')
     .replace(/\bPCS\b/gi, 'pieces')
     .replace(/\bmtr\b/gi, 'meters')
     .replace(/\bkg\b/gi, 'kilo')
@@ -210,11 +289,11 @@ async function execStockSummary(
           : {}),
         ...(args.search?.trim()
           ? {
-              OR: [
-                { displayName: { contains: args.search.trim(), mode: 'insensitive' } },
-                { skuCode: { contains: args.search.trim(), mode: 'insensitive' } },
-              ],
-            }
+            OR: [
+              { displayName: { contains: args.search.trim(), mode: 'insensitive' } },
+              { skuCode: { contains: args.search.trim(), mode: 'insensitive' } },
+            ],
+          }
           : {}),
       },
     },
@@ -237,9 +316,9 @@ async function execStockSummary(
   const mfdFilter = args.manufacturer?.trim().toUpperCase();
   const filtered = mfdFilter
     ? units.filter((u) => {
-        const a = (u.item.attributes || {}) as Record<string, unknown>;
-        return String(a.manufacturer || '').toUpperCase().includes(mfdFilter);
-      })
+      const a = (u.item.attributes || {}) as Record<string, unknown>;
+      return String(a.manufacturer || '').toUpperCase().includes(mfdFilter);
+    })
     : units;
 
   const byCat = new Map<string, { code: string; name: string; group: string; netKg: number; mtr: number; nos: number; rolls: number }>();
@@ -319,11 +398,11 @@ async function execMaterialRates(
             : {}),
           ...(q
             ? {
-                OR: [
-                  { displayName: { contains: q, mode: 'insensitive' } },
-                  { skuCode: { contains: q, mode: 'insensitive' } },
-                ],
-              }
+              OR: [
+                { displayName: { contains: q, mode: 'insensitive' } },
+                { skuCode: { contains: q, mode: 'insensitive' } },
+              ],
+            }
             : {}),
         },
         ...(args.partyName?.trim()
@@ -344,11 +423,11 @@ async function execMaterialRates(
           : {}),
         ...(q
           ? {
-              OR: [
-                { item: { displayName: { contains: q, mode: 'insensitive' } } },
-                { descriptionOverride: { contains: q, mode: 'insensitive' } },
-              ],
-            }
+            OR: [
+              { item: { displayName: { contains: q, mode: 'insensitive' } } },
+              { descriptionOverride: { contains: q, mode: 'insensitive' } },
+            ],
+          }
           : {}),
       },
       include: {
@@ -368,11 +447,11 @@ async function execMaterialRates(
             : {}),
           ...(q
             ? {
-                OR: [
-                  { displayName: { contains: q, mode: 'insensitive' } },
-                  { skuCode: { contains: q, mode: 'insensitive' } },
-                ],
-              }
+              OR: [
+                { displayName: { contains: q, mode: 'insensitive' } },
+                { skuCode: { contains: q, mode: 'insensitive' } },
+              ],
+            }
             : {}),
         },
       },
@@ -437,11 +516,11 @@ async function execCustomerOrderAndWipStatus(
         ...(args.poNumber?.trim() ? { poNumber: { contains: args.poNumber.trim(), mode: 'insensitive' } } : {}),
         ...(args.customerName?.trim()
           ? {
-              OR: [
-                { customer: { name: { contains: args.customerName.trim(), mode: 'insensitive' } } },
-                { buyerNameRaw: { contains: args.customerName.trim(), mode: 'insensitive' } },
-              ],
-            }
+            OR: [
+              { customer: { name: { contains: args.customerName.trim(), mode: 'insensitive' } } },
+              { buyerNameRaw: { contains: args.customerName.trim(), mode: 'insensitive' } },
+            ],
+          }
           : {}),
       },
       include: {
@@ -511,27 +590,27 @@ async function execCustomerOrderAndWipStatus(
           balancePcs: bal,
           ...(wip
             ? {
-                stageBreakdown: {
-                  readyFgPcs: wip.wipRaw.readyFgPcs,
-                  centreSealPcs: wip.wipRaw.wipCsPcs,
-                  pinchBottomPcs: wip.wipRaw.wipPbPcs,
-                  laminatedMtr: wip.wipRaw.wipLamMtr,
-                  printedFilmKg: wip.wipRaw.wipPntKg,
-                  totalCoveredWipAndReadyPcs: wip.cascade.totalWipAndReadyNos,
-                  pendingPrintFilmKg: wip.cascade.makePetKg,
-                  pendingMetFilmKg: wip.cascade.makeMpetKg,
-                  pendingFabricMtr: wip.cascade.makeFabMtr,
-                  isManualOverride: wip.override.isManualOverride,
-                },
-              }
+              stageBreakdown: {
+                readyFgPcs: wip.wipRaw.readyFgPcs,
+                centreSealPcs: wip.wipRaw.wipCsPcs,
+                pinchBottomPcs: wip.wipRaw.wipPbPcs,
+                laminatedMtr: wip.wipRaw.wipLamMtr,
+                printedFilmKg: wip.wipRaw.wipPntKg,
+                totalCoveredWipAndReadyPcs: wip.cascade.totalWipAndReadyNos,
+                pendingPrintFilmKg: wip.cascade.makePetKg,
+                pendingMetFilmKg: wip.cascade.makeMpetKg,
+                pendingFabricMtr: wip.cascade.makeFabMtr,
+                isManualOverride: wip.override.isManualOverride,
+              },
+            }
             : {}),
           ...(sched
             ? {
-                estimatedSchedule: {
-                  rotoPrintFinishAt: sched.rotoFinishAt,
-                  fabLaminationFinishAt: sched.fabLamFinishAt,
-                },
-              }
+              estimatedSchedule: {
+                rotoPrintFinishAt: sched.rotoFinishAt,
+                fabLaminationFinishAt: sched.fabLamFinishAt,
+              },
+            }
             : {}),
         };
       });
@@ -719,12 +798,12 @@ async function execPurchaseOrders(
   const payload = pos.map((p) => {
     const estSubtotal = allowRates
       ? roundN(
-          p.items.reduce(
-            (s, it) => s + Number(it.orderedQty || 0) * (it.unitPrice != null ? Number(it.unitPrice) : 0),
-            0
-          ) + Number(p.freightCharges || 0),
-          2
-        )
+        p.items.reduce(
+          (s, it) => s + Number(it.orderedQty || 0) * (it.unitPrice != null ? Number(it.unitPrice) : 0),
+          0
+        ) + Number(p.freightCharges || 0),
+        2
+      )
       : null;
     return {
       poNumber: p.poNumber,
@@ -864,18 +943,18 @@ async function execPartiesAndTickets(
   ] = await Promise.all([
     canPartyRead
       ? prisma.party.findMany({
-          where: partyWhere,
-          select: {
-            partyCode: true,
-            name: true,
-            roles: true,
-            suppliedCategories: true,
-            city: true,
-            state: true,
-          },
-          orderBy: { name: 'asc' },
-          take: 25,
-        })
+        where: partyWhere,
+        select: {
+          partyCode: true,
+          name: true,
+          roles: true,
+          suppliedCategories: true,
+          city: true,
+          state: true,
+        },
+        orderBy: { name: 'asc' },
+        take: 25,
+      })
       : Promise.resolve([]),
     canPartyRead ? prisma.party.count({ where: partyWhere }) : Promise.resolve(0),
     canPartyRead ? prisma.party.count({ where: { isActive: true } }) : Promise.resolve(0),
@@ -933,13 +1012,13 @@ async function execStaffAndRbac(
       ...(args.departmentCode ? { department: { code: args.departmentCode.toUpperCase() as never } } : {}),
       ...(q
         ? {
-            OR: [
-              { name: { contains: q, mode: 'insensitive' } },
-              { empCode: { contains: q, mode: 'insensitive' } },
-              { designation: { contains: q, mode: 'insensitive' } },
-              ...(isAdmin ? [{ phone: { contains: q } }, { email: { contains: q, mode: 'insensitive' as const } }] : []),
-            ],
-          }
+          OR: [
+            { name: { contains: q, mode: 'insensitive' } },
+            { empCode: { contains: q, mode: 'insensitive' } },
+            { designation: { contains: q, mode: 'insensitive' } },
+            ...(isAdmin ? [{ phone: { contains: q } }, { email: { contains: q, mode: 'insensitive' as const } }] : []),
+          ],
+        }
         : {}),
     },
     select: {
@@ -1030,29 +1109,29 @@ async function execMasterCatalogAndBoms(
     }),
     q || args.categoryCode || args.group
       ? prisma.item.findMany({
-          where: {
-            isActive: true,
-            ...(args.categoryCode ? { category: { code: args.categoryCode.toUpperCase() } } : {}),
-            ...(args.group ? { category: { group: args.group.toUpperCase() as never } } : {}),
-            ...(q
-              ? {
-                  OR: [
-                    { displayName: { contains: q, mode: 'insensitive' } },
-                    { skuCode: { contains: q, mode: 'insensitive' } },
-                  ],
-                }
-              : {}),
-          },
-          select: {
-            skuCode: true,
-            displayName: true,
-            baseUom: true,
-            secondaryUom: true,
-            attributes: true,
-            category: { select: { keyNumber: true, code: true, name: true, group: true } },
-          },
-          take: 15,
-        })
+        where: {
+          isActive: true,
+          ...(args.categoryCode ? { category: { code: args.categoryCode.toUpperCase() } } : {}),
+          ...(args.group ? { category: { group: args.group.toUpperCase() as never } } : {}),
+          ...(q
+            ? {
+              OR: [
+                { displayName: { contains: q, mode: 'insensitive' } },
+                { skuCode: { contains: q, mode: 'insensitive' } },
+              ],
+            }
+            : {}),
+        },
+        select: {
+          skuCode: true,
+          displayName: true,
+          baseUom: true,
+          secondaryUom: true,
+          attributes: true,
+          category: { select: { keyNumber: true, code: true, name: true, group: true } },
+        },
+        take: 15,
+      })
       : Promise.resolve([]),
     prisma.linerSpec.findMany({
       select: {
@@ -1186,16 +1265,16 @@ async function execCompanyAndAuditLogs(
   const logs =
     isAdmin && args.includeAuditLogs !== false
       ? await prisma.auditLog.findMany({
-          select: {
-            action: true,
-            entityType: true,
-            entityId: true,
-            createdAt: true,
-            user: { select: { name: true, empCode: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 15,
-        })
+        select: {
+          action: true,
+          entityType: true,
+          entityId: true,
+          createdAt: true,
+          user: { select: { name: true, empCode: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 15,
+      })
       : [];
 
   return {
@@ -1407,7 +1486,37 @@ async function dispatchErpTool(
   }
 }
 
-function parseAssistantJsonReply(rawText: string): {
+function unescapeJsonFragment(raw: string): string {
+  return raw
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function extractJsonStringField(src: string, field: string): string | null {
+  const re = new RegExp(`"${field}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 's');
+  const m = src.match(re);
+  return m ? unescapeJsonFragment(m[1]) : null;
+}
+
+function extractJsonHighlights(src: string): Array<{ label: string; value: string }> {
+  const blockMatch = src.match(/"highlights"\s*:\s*\[([\s\S]*?)\]/);
+  if (!blockMatch) return [];
+  const out: Array<{ label: string; value: string }> = [];
+  const pairRe = /"label"\s*:\s*"((?:\\.|[^"\\])*)"[\s\S]*?"value"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(blockMatch[1])) !== null && out.length < 6) {
+    const label = unescapeJsonFragment(m[1]);
+    const value = unescapeJsonFragment(m[2]);
+    if (label && value) out.push({ label, value });
+  }
+  return out;
+}
+
+export function parseAssistantJsonReply(rawText: string): {
   transcript: string | null;
   answer: string;
   speechSummary: string;
@@ -1415,50 +1524,323 @@ function parseAssistantJsonReply(rawText: string): {
   suggestedTab: string | null;
 } {
   const cleaned = rawText.trim();
+  const candidates: string[] = [];
+
   const jsonFence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = jsonFence ? jsonFence[1].trim() : cleaned;
-  if (candidate.startsWith('{') && candidate.endsWith('}')) {
+  if (jsonFence) candidates.push(jsonFence[1].trim());
+
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(cleaned.slice(firstBrace, lastBrace + 1).trim());
+  }
+  candidates.push(cleaned);
+
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('{')) continue;
     try {
       const parsed = JSON.parse(candidate) as Record<string, unknown>;
-      const ans = String(parsed.answer || '').trim() || cleaned;
-      return {
-        transcript: typeof parsed.transcript === 'string' && parsed.transcript.trim() ? parsed.transcript.trim() : null,
-        answer: ans,
-        speechSummary:
-          typeof parsed.speechSummary === 'string' && parsed.speechSummary.trim()
-            ? parsed.speechSummary.trim()
-            : stripMarkdownForSpeech(ans),
-        highlights: Array.isArray(parsed.highlights)
-          ? parsed.highlights
-              .slice(0, 6)
-              .map((h) => ({
-                label: String((h as Record<string, unknown>).label || ''),
-                value: String((h as Record<string, unknown>).value || ''),
-              }))
-              .filter((h) => h.label && h.value)
-          : [],
-        suggestedTab: typeof parsed.suggestedTab === 'string' && parsed.suggestedTab.trim() ? parsed.suggestedTab.trim() : null,
-      };
+      const ans = String(parsed.answer || '').trim();
+      if (ans) {
+        return {
+          transcript: typeof parsed.transcript === 'string' && parsed.transcript.trim() ? parsed.transcript.trim() : null,
+          answer: ans,
+          speechSummary:
+            typeof parsed.speechSummary === 'string' && parsed.speechSummary.trim()
+              ? parsed.speechSummary.trim()
+              : stripMarkdownForSpeech(ans),
+          highlights: Array.isArray(parsed.highlights)
+            ? parsed.highlights
+                .slice(0, 6)
+                .map((h) => ({
+                  label: String((h as Record<string, unknown>).label || ''),
+                  value: String((h as Record<string, unknown>).value || ''),
+                }))
+                .filter((h) => h.label && h.value)
+            : [],
+          suggestedTab: typeof parsed.suggestedTab === 'string' && parsed.suggestedTab.trim() ? parsed.suggestedTab.trim() : null,
+        };
+      }
     } catch {
-      // Fallback below
+      // Try next candidate / salvage regex extraction below
     }
   }
+
+  // Stage C: Salvage valid fields even if Gemini returned unclosed/fenced/partially truncated JSON
+  if (/"answer"\s*:\s*"/i.test(cleaned)) {
+    const salvagedAnswer = extractJsonStringField(cleaned, 'answer');
+    if (salvagedAnswer) {
+      const salvagedSpeech = extractJsonStringField(cleaned, 'speechSummary');
+      const salvagedTranscript = extractJsonStringField(cleaned, 'transcript');
+      const salvagedTab = extractJsonStringField(cleaned, 'suggestedTab');
+      const salvagedHighlights = extractJsonHighlights(cleaned);
+      return {
+        transcript: salvagedTranscript || null,
+        answer: salvagedAnswer,
+        speechSummary: salvagedSpeech || stripMarkdownForSpeech(salvagedAnswer),
+        highlights: salvagedHighlights,
+        suggestedTab: salvagedTab && salvagedTab !== 'null' ? salvagedTab : null,
+      };
+    }
+  }
+
+  // Final guard: strip stray leading/trailing json code fences if not JSON
+  const unfenced = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   return {
     transcript: null,
-    answer: cleaned,
-    speechSummary: stripMarkdownForSpeech(cleaned),
+    answer: unfenced,
+    speechSummary: stripMarkdownForSpeech(unfenced),
     highlights: [],
     suggestedTab: null,
   };
+}
+
+const ERP_DOMAIN_KEYWORD_RE =
+  /\b(stock|inventory|raw\s*material|store|film|bopp|ink|solvent|granule|thread|nivad|liner|paper|fabric|loom|lamination|printing|wastage|production|rate|price|bhav|cost|rupay|rs|vendor|vender|supplier|party|parties|manufacturer|jobworker|transporter|customer|order|po|purchase|grn|dispatch|challan|truck|vehicle|bale|wip|fg|stage|eta|complete|ready|report|average|avg|period|month|week|inward|outward|consumption|staff|employee|user|role|permission|rbac|access|ticket|alert|master|catalog|sku|bom|company|gstin|pan|audit|log|hold|adani|fortune|daawat|sakata|toyo|hti|zydus|kb)\b/i;
+
+export function isCasualGreetingOrSmallTalk(rawText: string): boolean {
+  const clean = rawText
+    .toLowerCase()
+    .replace(/[^a-z0-9\s']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length > 75) return false;
+  if (ERP_DOMAIN_KEYWORD_RE.test(clean)) return false;
+  const opener = '(?:hi+|hello+|hey+|helo+|yo+|hii+|namaste|namaskar|pranam|salaam|arre|arey|haan\\s*ji|good\\s*(?:morning|afternoon|evening|night)|gm|ge)';
+  const smallTalk = '(?:how\\s+are\\s+you(?:\\s+doing)?|how\\s*r\\s*u|hru|how\'?s\\s+it\\s+going|how\\s+is\\s+it\\s+going|how\\s+have\\s+you\\s+been|what\'?s\\s*up|wassup|sup|kaise\\s+ho|kya\\s+haal(?:\\s+hai|\\s+chaal)?|kya\\s+chal\\s+raha(?:\\s+hai)?|sab\\s+theek(?:\\s+hai)?|theek\\s+ho|aap\\s+kaise\\s+(?:ho|hain)|aur\\s+batao|thank\\s*you|thanks+|thx|shukriya|dhanyawad|bahut\\s+badhiya|nice|great|awesome|cool|good\\s+job|bye|goodbye|see\\s+you|alvida|chalta\\s+hu|ok(?:ay)?|got\\s+it|achha|accha|theek\\s+hai|badhiya)';
+  const tail = '(?:bhai|yaar|boss|sir|ji|bro|dude|friend|mate|buddy|there|assistant|ai|jps|sab|hai|hain|re|na|dear|too|very\\s+much|a\\s+lot|so\\s+much|today|man|haan|ya)';
+  const pattern = new RegExp(`^(?:${opener}(?:\\s+${tail})*(?:\\s+${smallTalk})?|${smallTalk})(?:\\s+${tail})*\\s*$`, 'i');
+  return pattern.test(clean);
+}
+
+export function getUserFirstName(fullName?: string | null): string {
+  const cleaned = String(fullName || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(admin|owner|manager|operator|supervisor|clerk|user|staff)\b/gi, ' ')
+    .trim();
+  const first = cleaned.split(/\s+/)[0] || '';
+  return first.length >= 2 && first.length <= 24 ? first : '';
+}
+
+export function getIstTimeContext(now = new Date()): {
+  label: string;
+  period: 'morning' | 'afternoon' | 'evening' | 'night';
+} {
+  try {
+    const parts = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'long',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(now);
+    const weekday = parts.find((p) => p.type === 'weekday')?.value || '';
+    const hourRaw = Number(
+      new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        hour12: false,
+      }).format(now)
+    );
+    const hourStr = parts.find((p) => p.type === 'hour')?.value || '';
+    const minuteStr = parts.find((p) => p.type === 'minute')?.value || '';
+    const dayPeriod = parts.find((p) => p.type === 'dayPeriod')?.value || '';
+    const period: 'morning' | 'afternoon' | 'evening' | 'night' =
+      hourRaw >= 5 && hourRaw < 12
+        ? 'morning'
+        : hourRaw >= 12 && hourRaw < 17
+        ? 'afternoon'
+        : hourRaw >= 17 && hourRaw < 22
+        ? 'evening'
+        : 'night';
+    const timeStr = hourStr && minuteStr ? `${hourStr}:${minuteStr} ${dayPeriod}`.trim() : '';
+    return {
+      label: [weekday, period, timeStr ? `(${timeStr} IST)` : ''].filter(Boolean).join(' '),
+      period,
+    };
+  } catch {
+    return { label: 'today', period: 'afternoon' };
+  }
+}
+
+const CONVERSATIONAL_VIBES = [
+  'warm and upbeat — like a cheerful teammate grabbing chai together',
+  'relaxed and down-to-earth — concise, friendly, zero corporate fluff',
+  'sharp and lively — confident, natural pacing, quick human reactions',
+  'calm and approachable — reassuring, attentive, genuinely conversational',
+  'lighthearted and collegial — warm, easygoing, slightly witty when appropriate',
+] as const;
+
+const HINGLISH_HUMAN_KEYWORDS = [
+  'Haan ji',
+  'Arre bilkul',
+  'Dekhiye',
+  'Achha haan',
+  'Chalo check kar lete hain',
+  'Waise',
+  'Seedhe point pe aate hain',
+  'Sahi time pe poochha',
+  'Bilkul tension mat lo',
+  'First-class chal raha hai',
+  'Ek minute, dekh liya',
+  'Sunke achha laga',
+  'Aaj ka scene ye hai',
+  'Bindaas poochho',
+  'Aur batao, sab badhiya?',
+  'Chhota sa update',
+] as const;
+
+const ENGLISH_HUMAN_KEYWORDS = [
+  'Doing pretty well',
+  'All good on my end',
+  'Glad you asked',
+  'Honestly',
+  'Quick heads-up',
+  'Just pulled it up',
+  'Right away',
+  'Sounds good',
+  'Pretty steady so far',
+  'Catch me up',
+  'Good timing',
+  'Happy to dig deeper',
+  'What is on your mind?',
+  'Everything steady over here',
+  'Shoot whenever you are ready',
+  'Let me walk you through it',
+] as const;
+
+function pickSample<T>(items: readonly T[], count: number, avoidSubstrings: string[] = []): T[] {
+  const lowerAvoid = avoidSubstrings.map((s) => s.toLowerCase());
+  const filtered = items.filter((item) => {
+    const low = String(item).toLowerCase();
+    return !lowerAvoid.some((av) => av && (av.includes(low) || low.includes(av)));
+  });
+  const pool = filtered.length >= count ? [...filtered] : [...items];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, count);
+}
+
+export function pickHumanPersonaCue(
+  lastAssistantReplies: string[],
+  userFirstName: string
+): {
+  vibe: string;
+  hinglishPhrases: string[];
+  englishPhrases: string[];
+  recentOpeners: string[];
+} {
+  const recentOpeners = lastAssistantReplies
+    .map((r) => r.trim().split(/[.!?\n]/)[0]?.slice(0, 70).trim() || '')
+    .filter(Boolean);
+  const vibe = pickSample(CONVERSATIONAL_VIBES, 1)[0];
+  const hinglishPhrases = pickSample(HINGLISH_HUMAN_KEYWORDS, 4, recentOpeners);
+  const englishPhrases = pickSample(ENGLISH_HUMAN_KEYWORDS, 4, recentOpeners);
+  return {
+    vibe: userFirstName ? `${vibe}; occasionally (not every turn) greet ${userFirstName} naturally` : vibe,
+    hinglishPhrases,
+    englishPhrases,
+    recentOpeners,
+  };
+}
+
+function buildHumanSmallTalkReply(queryText: string, userName: string, history?: Array<{ role: 'user' | 'assistant'; text: string }>): string {
+  const q = queryText.toLowerCase();
+  const firstName = getUserFirstName(userName);
+  const nameTag = firstName ? ` ${firstName}` : '';
+  const nameJi = firstName ? ` ${firstName} ji` : '';
+  const { period } = getIstTimeContext();
+  const timeEn = period === 'morning' ? 'Good morning' : period === 'afternoon' ? 'Good afternoon' : period === 'evening' ? 'Good evening' : 'Hope your late wrap-up is going easy';
+  const timeHi = period === 'morning' ? 'Subah ki shuruat achhi hai' : period === 'afternoon' ? 'Dopahar kaise nikal rahi hai' : period === 'evening' ? 'Shaam badhiya chal rahi hai' : 'Der tak kaam chal raha hai lagta hai';
+  const isHindi = /\b(kaise|haal|kya|theek|shukriya|dhanyawad|namaste|namaskar|bhai|yaar|batao|achha|accha|badhiya|chalta)\b/i.test(q);
+  const recentAssistant = (history || []).filter((h) => h.role === 'assistant').map((h) => h.text.toLowerCase());
+
+  if (/thank|thx|shukriya|dhanyawad/i.test(q)) {
+    const pool = isHindi
+      ? [
+          `Arre koi baat nahi${nameJi}! Jab bhi koi data ya report chahiye, bindaas poochhna.`,
+          `Haan ji, always happy to help! Aur kuch dekhna ho toh bata dena.`,
+          `Shukriya aapka${nameTag}! Kaam aasan ho gaya toh bas wahi kaafi hai.`,
+        ]
+      : [
+          `Anytime${nameTag}! Glad that helped — just ping me whenever you need anything else.`,
+          `Happy to help! Let me know if anything else pops up.`,
+          `No problem at all${nameTag}! Always here when you want a quick check.`,
+        ];
+    return pickSample(pool, 1, recentAssistant)[0];
+  }
+
+  if (/bye|goodbye|see\s+you|alvida|chalta/i.test(q)) {
+    const pool = isHindi
+      ? [
+          `Chaliye${nameJi}, take care! Baad mein milte hain.`,
+          `Okay ji, badhiya din rahe! Jab zaroorat ho awaaz de dena.`,
+        ]
+      : [
+          `Catch you later${nameTag}! Have a good one.`,
+          `Take care! Just tap the mic whenever you're back.`,
+        ];
+    return pickSample(pool, 1, recentAssistant)[0];
+  }
+
+  if (/how\s+are\s+you|how\s*r\s*u|hru|how'?s\s+it\s+going|what'?s\s*up|wassup|kaise\s+ho|kya\s+haal|kya\s+chal|sab\s+theek|theek\s+ho|aap\s+kaise/i.test(q)) {
+    const pool = isHindi
+      ? [
+          `Arre${nameTag}, main ekdum first-class hoon! ${timeHi}? Batao aaj kis cheez pe kaam karna hai.`,
+          `Sab badhiya chal raha hai idhar — chai wala mood ban raha hai! Tum sunao, kaisa ja raha hai din?`,
+          `Ekdum fit aur ready${nameJi}! Aap batao, aaj factory ka scene kaisa chal raha hai?`,
+          `Bas mast hoon, full active mode mein! Kahiye, kuch check karoon ya bas haal-chaal lene aaye ho?`,
+        ]
+      : [
+          `Pretty good, honestly! Just hanging out ready to help. How's your ${period} treating you${nameTag}?`,
+          `Doing well — thanks for asking! Sounds like a busy ${period} over there. What's on your mind?`,
+          `Can't complain at all${nameTag}! Feeling sharp today. How are things going on your side?`,
+          `All good here, appreciate you checking in! ${timeEn} — want to look into anything, or just catching up?`,
+        ];
+    return pickSample(pool, 1, recentAssistant)[0];
+  }
+
+  const greetPool = isHindi
+    ? [
+        `Namaste${nameJi}! ${timeHi}? Batao, aaj kis cheez mein madad karoon?`,
+        `Haan ji${nameTag}, sun raha hoon — bindaas bolo kya dekhna hai!`,
+        `Arre hello${nameTag}! Sab theek? Bolo kis update pe nazar daalni hai.`,
+      ]
+    : [
+        `${timeEn}${nameTag}! What's on your plate right now?`,
+        `Hey${nameTag}! Good to hear from you — what are we looking at today?`,
+        `Hi there${nameTag}! Ready whenever you are — shoot your question.`,
+      ];
+  return pickSample(greetPool, 1, recentAssistant)[0];
 }
 
 async function runDeterministicFallback(
   prisma: PrismaClient,
   user: AuthUser,
   queryText: string,
-  startMs: number
+  startMs: number,
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>
 ): Promise<ErpAssistantResponse> {
   const q = queryText.toLowerCase();
+
+  if (isCasualGreetingOrSmallTalk(queryText)) {
+    const reply = buildHumanSmallTalkReply(queryText, user.name, history);
+    return {
+      mode: 'DETERMINISTIC_FALLBACK',
+      modelUsed: 'erp-local-query-engine',
+      transcript: queryText || null,
+      answer: reply,
+      speechSummary: formatTextForHumanSpeech(reply),
+      highlights: [],
+      toolsUsed: [],
+      suggestedTab: null,
+      latencyMs: Date.now() - startMs,
+      usage: null,
+    };
+  }
+
   const toolsUsed: string[] = [];
   const highlights: Array<{ label: string; value: string }> = [];
   const lines: string[] = [];
@@ -1684,6 +2066,7 @@ async function transcribeVoiceAudio(params: {
   apiKey: string;
   audioBase64: string;
   audioMimeType?: string;
+  vocabularyHints?: string[];
 }): Promise<{
   audible: boolean;
   transcript: string;
@@ -1693,25 +2076,79 @@ async function transcribeVoiceAudio(params: {
   thoughtsTokens: number;
   cachedTokens: number;
 }> {
+  const mimeType = sanitizeAudioMimeType(params.audioMimeType);
+  let lastErr = '';
+
+  // Primary: Dedicated gemini-3.5-transcribe (plain audio-only -> ~100 tokens, fast, empty output on silence)
+  try {
+    const primaryEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_ASR_PRIMARY_MODEL}:generateContent?key=${encodeURIComponent(
+      params.apiKey
+    )}`;
+    const primaryRes = await fetch(primaryEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ inline_data: { mime_type: mimeType, data: params.audioBase64 } }],
+          },
+        ],
+        generationConfig: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (primaryRes.ok) {
+      const json = (await primaryRes.json()) as {
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          thoughtsTokenCount?: number;
+          cachedContentTokenCount?: number;
+        };
+      };
+      const parsed = extractTranscribePlainText(json);
+      const um = json.usageMetadata || {};
+      return {
+        audible: parsed.audible,
+        transcript: parsed.transcript,
+        modelUsed: GEMINI_ASR_PRIMARY_MODEL,
+        promptTokens: Number(um.promptTokenCount) || 0,
+        candidatesTokens: Number(um.candidatesTokenCount) || 0,
+        thoughtsTokens: Number(um.thoughtsTokenCount) || 0,
+        cachedTokens: Number(um.cachedContentTokenCount) || 0,
+      };
+    }
+    const errBody = await primaryRes.text();
+    lastErr = `${GEMINI_ASR_PRIMARY_MODEL} ASR HTTP ${primaryRes.status}: ${errBody.slice(0, 120)}`;
+    if (primaryRes.status === 401 || primaryRes.status === 403) throw new Error(lastErr);
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message : `${GEMINI_ASR_PRIMARY_MODEL} ASR failed`;
+    if (lastErr.includes('HTTP 401') || lastErr.includes('HTTP 403')) throw err;
+  }
+
+  // Fallback: Structured JSON transcription with dynamic live ERP vocabulary glossary
+  const vocabLine =
+    params.vocabularyHints && params.vocabularyHints.length > 0
+      ? params.vocabularyHints.join(', ')
+      : 'vendor, onboard, party, manufacturer, customer, raw material, plastic film, ink, solvent, granules, thread, nivad, liner, paper, BOPP, WIP, stock, rate, PO, dispatch, looms';
+
   const asrPrompt = `You are a strict, verbatim speech-to-text transcriber for an Indian factory ERP user speaking Hindi, Hinglish, or English.
 Listen carefully to the audio clip and transcribe ONLY the exact words actually spoken.
 Do NOT answer the question. Do NOT invent or assume any topic.
 
-Optional domain spelling hints (use ONLY if the speaker clearly says a phonetically matching word):
-vendor, vendors, vender, onboard, party, parties, manufacturer, customer, supplier, transporter, jobworker,
-raw material, plastic film, ink, solvent, plastic granules, thread, nivad, liner, paper, unlam fabric, lam fabric, bags, BOPP,
-stock, rate, price, PO, purchase order, customer order, WIP, dispatch, looms, lamination, printing, wastage, report, average, ticket, alert,
-total, kitne, humare, paas, abhi, kab, tak, batao, Sakata, Toyo, HTI, Uflex, Fortune, Daawat, Adani, KRBL.
+Optional live ERP domain spelling hints (use ONLY if the speaker clearly says a phonetically matching word):
+${vocabLine}
 
 Anti-hallucination rule:
 - If the audio is silent, noise-only, cut off mid-word, or unintelligible, return {"audible": false, "transcript": ""}.
 - Never substitute an example question.
-- Preserve exact spoken wording in clean Roman Hinglish or English (e.g. lowercase/sentence case, proper question mark if it's a question).
+- Preserve exact spoken wording in clean Roman Hinglish or English.
 
 Return STRICT JSON ONLY:
 {"audible": true, "transcript": "..."}`;
 
-  let lastErr = '';
   for (let mIdx = 0; mIdx < GEMINI_STRUCTURED_MODELS.length; mIdx++) {
     const cfg = GEMINI_STRUCTURED_MODELS[mIdx];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent?key=${encodeURIComponent(
@@ -1735,12 +2172,7 @@ Return STRICT JSON ONLY:
           {
             role: 'user',
             parts: [
-              {
-                inline_data: {
-                  mime_type: sanitizeAudioMimeType(params.audioMimeType),
-                  data: params.audioBase64,
-                },
-              },
+              { inline_data: { mime_type: mimeType, data: params.audioBase64 } },
               { text: asrPrompt },
             ],
           },
@@ -1774,7 +2206,7 @@ Return STRICT JSON ONLY:
     const um = json.usageMetadata || {};
     return {
       audible: parsed.audible,
-      transcript: parsed.transcript,
+      transcript: parsed.audible ? normalizeDomainTranscript(parsed.transcript) : '',
       modelUsed: cfg.model,
       promptTokens: Number(um.promptTokenCount) || 0,
       candidatesTokens: Number(um.candidatesTokenCount) || 0,
@@ -1805,7 +2237,7 @@ export async function runErpVoiceAssistant(params: {
     if (!cleanText) {
       throw new Error('Gemini API Key is required to transcribe voice audio messages. Please configure Gemini API Key or type your question.');
     }
-    return runDeterministicFallback(params.prisma, params.user, cleanText, startMs);
+    return runDeterministicFallback(params.prisma, params.user, cleanText, startMs, params.history);
   }
 
   let totalPromptTokens = 0;
@@ -1815,12 +2247,15 @@ export async function runErpVoiceAssistant(params: {
   let verifiedTranscript: string | null = null;
   let effectiveQuestion = cleanText;
 
-  // Stage 1: Dedicated unbiased audio-only transcription (NO history, NO tool bias, NO sample sentences)
+  const vocabHints = await getCachedErpVocabulary(params.prisma);
+
+  // Stage 1: Dedicated unbiased audio-only transcription (gemini-3.5-transcribe primary + live ERP vocab fallback)
   if (cleanAudioB64) {
     const asr = await transcribeVoiceAudio({
       apiKey: params.apiKey,
       audioBase64: cleanAudioB64,
       audioMimeType: params.audioMimeType,
+      vocabularyHints: vocabHints,
     });
     totalPromptTokens += asr.promptTokens;
     totalCandTokens += asr.candidatesTokens;
@@ -1875,29 +2310,54 @@ export async function runErpVoiceAssistant(params: {
   }
 
   const today = new Date().toISOString().slice(0, 10);
+  const istTime = getIstTimeContext();
+  const userFirstName = getUserFirstName(params.user.name);
+  const recentHistory = (params.history || []).slice(-6);
+  const lastAssistantReplies = recentHistory
+    .filter((h) => h.role === 'assistant')
+    .map((h) => h.text);
+  const personaCue = pickHumanPersonaCue(lastAssistantReplies, userFirstName);
+  const isSmallTalk = isCasualGreetingOrSmallTalk(effectiveQuestion);
   const canRates = canUserViewRates(params.user);
   const activePageLabel = (params.currentTab && TAB_CONTEXT_LABELS[params.currentTab]) || 'ERP Dashboard';
-  const systemPrompt = `You are the JPS Cloud ERP AI Voice & Operations Copilot for JPS Plastics Pvt. Ltd. (Woven Sack, BOPP Bags, Extrusion Looms, Lamination & Dispatch factory).
+  const systemPrompt = `You are JPS Plastics' friendly, sharp, everyday AI teammate inside JPS Cloud ERP (Woven Sack, BOPP Bags, Extrusion Looms, Lamination & Dispatch factory).
 You have FULL read-access to EVERY module of the JPS Cloud ERP dashboard through the provided database tools:
 - Overview Dashboard, Master Products (21 KEY categories & Liner Specs), Vendors & Parties, Purchase Orders & GRN, Customer Orders (AI PO), Inward/Outward Store Inventory, Stock Reports & Period Averages, WIP & FG Planner, Looms & Lamination, Bags & Dispatch Challans, Tickets & Alerts, Staff & Role Permissions (RBAC), Company Profile & Audit Logs.
 
-Today is ${today}. Active user: ${params.user.name} (${params.user.empCode}, tier ${params.user.tier}, rateAccess=${canRates}).
-Active screen the user is currently viewing: ${activePageLabel}.
+Context right now: ${today}, ${istTime.label}. Talking to: ${params.user.name}${userFirstName ? ` (first name: ${userFirstName})` : ''} (${params.user.empCode}, tier ${params.user.tier}, rateAccess=${canRates}).
+Active screen: ${activePageLabel}.${vocabHints.length > 0
+      ? `\nKnown ERP names (use when resolving minor voice spelling slips, e.g. "Sakata inc" -> "SAKATA" ink): ${vocabHints.slice(0, 40).join(', ')}.`
+      : ''
+    }
 
-RULES:
-1. ALWAYS call the provided ERP database tools matching the user's ACTUAL question (AND use the active screen context when helpful — e.g. if the user asks about a person's access/permissions/role while on Staff & RBAC, call get_staff_and_rbac! If a name is NOT found in parties, ALSO check get_staff_and_rbac before saying they don't exist!).
-2. NEVER answer about a previous topic from conversation history unless the user explicitly asks a follow-up (like "iska", "unki", "more details"). Focus strictly on the exact latest user question.
-3. NEVER invent or estimate numbers not returned by a tool. If a tool returns restricted=true, explain politely that the user's role lacks permission. NEVER write raw internal tab keys like 'wipPlanner' or 'customerOrders' in prose — use readable names like "WIP & FG Planner" or "Staff & RBAC".
-4. Understand Hindi, Hinglish, and English naturally.
-5. Output ONLY a valid JSON object (no surrounding prose outside JSON) with keys:
+HUMAN PERSONALITY & VARIETY (CRITICAL):
+- Right now, lean into this vibe: ${personaCue.vibe}.
+- Sound like a real, warm coworker chatting live — NOT a scripted customer-care bot. Use contractions ("I'm", "it's", "that's", "we're"), varied sentence rhythm, and natural conversational words.
+- Fresh phrasing keywords you can naturally weave in (pick only 1-2 that fit the user's language, never force them):
+  - If user speaks Hinglish/Hindi: ${personaCue.hinglishPhrases.join(' | ')}
+  - If user speaks English: ${personaCue.englishPhrases.join(' | ')}
+- Language matching: Reply in the SAME language the user just used (English -> warm everyday English; Hindi/Hinglish -> natural everyday Hinglish).
+- Casual greetings / "how are you?" / "kaise ho?" / small-talk / thanks / bye:
+  - Keep it short, genuine, and lively (1-2 natural sentences)! React to the moment (time of day, asking how their shift/day is going, light warmth or friendly banter).
+  - DO NOT mechanically recite "all ERP modules/operations are running smoothly" or list "production, stock, dispatches, or orders" every time someone says hi!
+- Anti-repetition rule: NEVER repeat the same opening greeting, sentence template, filler word, or closing question from earlier replies in this chat.${personaCue.recentOpeners.length > 0
+      ? ` Avoid reusing phrasing similar to: ${personaCue.recentOpeners.map((o) => `"${o}"`).join(', ')}.`
+      : ''
+    }
+
+DATA & TOOL RULES:
+1. For ANY factory/ERP question, ALWAYS call the matching database tools (use the active screen context too — e.g. if asked about a person's access/role on Staff & RBAC, call get_staff_and_rbac! If a name isn't in parties, ALSO check get_staff_and_rbac before saying they don't exist!).
+2. NEVER drag in a previous topic from conversation history unless the user explicitly asks a follow-up ("iska", "unki", "more details"). Focus on the latest message.
+3. NEVER invent, guess, or alter any number not returned by a tool. If restricted=true, explain warmly and plainly that their role lacks permission. NEVER print raw internal tab keys like 'wipPlanner' or 'customerOrders' — use readable names like "WIP & FG Planner" or "Staff & RBAC".
+4. Output ONLY a valid JSON object (no surrounding prose outside JSON) with keys:
    - "transcript": verbatim user question
-   - "answer": clear formatted Markdown answer using Indian number formatting and exact kg/mtr/PCS/₹ units
-   - "speechSummary": 1-2 warm, friendly, conversational Hinglish/English sentences written the way an experienced Indian factory manager speaks naturally on the phone (NO robotic PO codes, NO internal tab names, NO hashtags/asterisks/slashes; say dates cleanly like "28 December" and counts naturally)
-   - "highlights": array of up to 4 short { "label": "...", "value": "..." } metric pills
-   - "suggestedTab": one of "dashboard" | "masters" | "parties" | "po" | "customerOrders" | "inventory" | "reports" | "wipPlanner" | "production" | "dispatch" | "tickets" | "profile" | "staff" | "settings" | null`;
+   - "answer": human, natural reply (concise conversational lines for small-talk; crisp Markdown with Indian number formatting & exact kg/mtr/PCS/₹ units for ERP data)
+   - "speechSummary": 1-2 genuinely natural spoken sentences (same language as user, light natural human transitions/keywords, zero robotic PO codes, zero internal tab names, zero markdown/hashtags/slashes; say dates cleanly like "28 December")
+   - "highlights": array of up to 4 short { "label": "...", "value": "..." } metric pills (empty [] for pure small-talk)
+   - "suggestedTab": one of "dashboard" | "masters" | "parties" | "po" | "customerOrders" | "inventory" | "reports" | "wipPlanner" | "production" | "dispatch" | "tickets" | "profile" | "staff" | "settings" | null (null for pure small-talk)`;
 
   const contents: Array<Record<string, unknown>> = [
-    ...(params.history || []).slice(-4).map((h) => ({
+    ...recentHistory.map((h) => ({
       role: h.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: h.text }],
     })),
@@ -1933,7 +2393,11 @@ RULES:
           params.apiKey
         )}`;
 
-        const genConfig: Record<string, unknown> = { temperature: 0.15 };
+        const genConfig: Record<string, unknown> = {
+          temperature: isSmallTalk ? 0.9 : round === 0 ? 0.45 : 0.72,
+          topP: isSmallTalk ? 0.95 : 0.92,
+          maxOutputTokens: 2048,
+        };
         if (cfg.supportsThinkingBudget) {
           genConfig.thinkingConfig = { thinkingBudget: 0 };
         }
@@ -2059,7 +2523,7 @@ RULES:
   } catch (err) {
     // Graceful fallback using verified transcript or typed text if tool-calling round fails
     if (effectiveQuestion) {
-      const fb = await runDeterministicFallback(params.prisma, params.user, effectiveQuestion, startMs);
+      const fb = await runDeterministicFallback(params.prisma, params.user, effectiveQuestion, startMs, params.history);
       return {
         ...fb,
         transcript: verifiedTranscript || fb.transcript,

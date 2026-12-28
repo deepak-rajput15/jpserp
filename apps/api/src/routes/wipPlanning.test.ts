@@ -226,9 +226,15 @@ describe('WIP & FG Planner API Guardrails, RM Cap & RBAC', () => {
     const origCatFindMany = prisma.category.findMany.bind(prisma.category);
     const origItemGroupBy = prisma.item.groupBy.bind(prisma.item);
     const origAuditCreate = prisma.auditLog.create.bind(prisma.auditLog);
+    const origTransaction = prisma.$transaction.bind(prisma);
+    const origExecuteRaw = prisma.$executeRaw.bind(prisma);
 
     try {
       // Stub prisma methods deterministically for in-sandbox test execution
+      (prisma as unknown as Record<string, unknown>).$transaction = async (
+        fn: (tx: typeof prisma) => Promise<unknown>
+      ) => fn(prisma);
+      (prisma as unknown as Record<string, unknown>).$executeRaw = async () => 0;
       (prisma.bagBomSpec as unknown as Record<string, unknown>).findMany = async () => [fixtures.bagSpec];
       (prisma.bagBomSpec as unknown as Record<string, unknown>).update = async ({
         data,
@@ -366,6 +372,8 @@ describe('WIP & FG Planner API Guardrails, RM Cap & RBAC', () => {
       (prisma.category as unknown as Record<string, unknown>).findMany = origCatFindMany;
       (prisma.item as unknown as Record<string, unknown>).groupBy = origItemGroupBy;
       (prisma.auditLog as unknown as Record<string, unknown>).create = origAuditCreate;
+      (prisma as unknown as Record<string, unknown>).$transaction = origTransaction;
+      (prisma as unknown as Record<string, unknown>).$executeRaw = origExecuteRaw;
       await app.close();
     }
   });

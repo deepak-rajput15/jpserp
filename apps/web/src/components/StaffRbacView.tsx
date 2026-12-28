@@ -14,7 +14,8 @@ import {
 import { UserPlus, Shield, Eye, EyeOff, SlidersHorizontal } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpField, ErpFormModal, ErpFormSection, ErpInput, ErpSelect } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 import { UserAvatar } from './erp/UserAvatar';
 
 interface StaffRow {
@@ -205,15 +206,47 @@ export function StaffRbacView({ user }: { user: SessionUser }) {
                 <Shield className="w-4 h-4 text-indigo-600" />
                 <h3 className="text-sm font-bold">Staff Directory &amp; Role Permissions ({staff.length})</h3>
               </div>
-              {canManageStaff && (
-                <button
-                  onClick={() => setShowCreate(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Onboard Staff
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                <ErpExcelButton
+                  compact
+                  disabled={staff.length === 0}
+                  onClick={() =>
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Staff_RBAC_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'Staff Directory',
+                          title: 'JPS Cloud ERP — Staff Directory & Role Permissions',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total Staff: ${staff.length}`,
+                          headers: ['S/N', 'Emp Code', 'Name', 'Phone', 'Email', 'Role Tier', 'Department', 'Designation', 'Allowed Modules', 'Rate Access', 'Active'],
+                          rows: staff.map((s, i) => [
+                            i + 1,
+                            s.empCode,
+                            s.name,
+                            s.phone,
+                            s.email || '',
+                            formatRoleTier(s.tier),
+                            DEPARTMENT_LABELS[s.departmentCode] || s.departmentName,
+                            s.designation || '',
+                            (s.effectiveModules || s.allowedModules || []).join(', '),
+                            s.canViewRates || s.tier === 'TIER_1' ? 'Allowed' : 'Masked',
+                            s.isActive ? 'Active' : 'Suspended',
+                          ]),
+                        },
+                      ],
+                    })
+                  }
+                />
+                {canManageStaff && (
+                  <button
+                    onClick={() => setShowCreate(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Onboard Staff
+                  </button>
+                )}
+              </div>
             </div>
             {error && <div className="m-4 p-3 rounded-lg bg-red-50 text-red-700 text-xs">{error}</div>}
           </>

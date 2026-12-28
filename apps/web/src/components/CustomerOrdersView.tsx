@@ -44,7 +44,8 @@ import {
   ErpTextarea,
   erpControlClass,
 } from './erp/ErpFormKit';
-import { ERP_THEAD_TR_CLS, ErpPagination, usePagination } from './erp/ErpTableKit';
+import { ERP_THEAD_TR_CLS, ErpExcelButton, ErpPagination, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 
 interface PartyLite {
   id: string;
@@ -1092,6 +1093,106 @@ export function CustomerOrdersView({ user }: { user: SessionUser }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <ErpExcelButton
+              compact
+              disabled={filteredOrders.length === 0}
+              onClick={() =>
+                downloadExcelWorkbook({
+                  fileName: `JPS_Customer_Orders_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'Customer Orders',
+                      title: 'JPS Cloud ERP — Customer Orders (AI PO)',
+                      subtitle: `Exported: ${getExportDateStamp()} · Total Orders: ${filteredOrders.length}${canViewRates ? '' : ' · Rates Hidden'}`,
+                      headers: [
+                        'S/N',
+                        'PO Number',
+                        'PO Date',
+                        'Delivery Date',
+                        'Customer',
+                        'GSTIN',
+                        'Status',
+                        'Lines',
+                        'Total PCS',
+                        'Dispatched PCS',
+                        'Balance PCS',
+                        ...(canViewRates ? ['Subtotal (INR)', 'GST (INR)', 'Grand Total (INR)'] : []),
+                        'Source',
+                      ],
+                      rows: filteredOrders.map((o, i) => {
+                        const totPcs = o.items.reduce((s, it) => s + Number(it.totalPcs || 0), 0);
+                        const dispPcs = o.items.reduce((s, it) => s + Number(it.dispatchedPcs || 0), 0);
+                        return [
+                          i + 1,
+                          o.poNumber,
+                          o.poDate.slice(0, 10),
+                          o.deliveryDate ? o.deliveryDate.slice(0, 10) : '',
+                          o.customer.name || o.buyerNameRaw || '',
+                          o.buyerGstin || o.customer.gstin || '',
+                          o.status,
+                          o.items.length,
+                          totPcs,
+                          dispPcs,
+                          Math.max(0, totPcs - dispPcs),
+                          ...(canViewRates
+                            ? [
+                                Number(o.subtotalAmount || 0),
+                                Number(o.gstAmount || 0),
+                                Number(o.grandTotal || 0),
+                              ]
+                            : []),
+                          o.sourceType,
+                        ];
+                      }),
+                    },
+                    {
+                      name: 'Order Line Items',
+                      title: 'JPS Cloud ERP — Customer Order Line Items',
+                      headers: [
+                        'PO Number',
+                        'Customer',
+                        'Status',
+                        'S.No',
+                        'Buyer Item Code',
+                        'SKU',
+                        'Description',
+                        'Ordered Qty',
+                        'UOM',
+                        'Total PCS',
+                        'Dispatched PCS',
+                        'Balance PCS',
+                        ...(canViewRates ? ['Unit Rate (INR)', 'GST %', 'Line Total (INR)'] : []),
+                        'Delivery Date',
+                      ],
+                      rows: filteredOrders.flatMap((o) =>
+                        o.items.map((it) => [
+                          o.poNumber,
+                          o.customer.name || o.buyerNameRaw || '',
+                          o.status,
+                          it.sNo,
+                          it.buyerItemCode || '',
+                          it.item?.skuCode || '',
+                          it.itemDescription,
+                          Number(it.orderedQty || 0),
+                          it.uom,
+                          Number(it.totalPcs || 0),
+                          Number(it.dispatchedPcs || 0),
+                          Math.max(0, Number(it.totalPcs || 0) - Number(it.dispatchedPcs || 0)),
+                          ...(canViewRates
+                            ? [
+                                it.unitRate != null ? Number(it.unitRate) : null,
+                                Number(it.gstRate || 0),
+                                it.lineTotal != null ? Number(it.lineTotal) : null,
+                              ]
+                            : []),
+                          it.deliveryDate ? it.deliveryDate.slice(0, 10) : '',
+                        ])
+                      ),
+                    },
+                  ],
+                })
+              }
+            />
             {canViewRates && (
               <button
                 type="button"

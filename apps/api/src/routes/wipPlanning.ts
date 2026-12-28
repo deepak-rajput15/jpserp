@@ -167,90 +167,120 @@ export async function wipPlanningRoutes(app: FastifyInstance) {
     }
     const d = parsed.data;
 
-    const snap = await buildWipPlannerSnapshot(prisma);
-    const row = snap.bagRows.find((r) => r.itemId === itemId);
-    if (!row) {
-      return reply.status(404).send({ error: 'Bag BOM Spec not found for this item' });
-    }
+    const result = await prisma.$transaction(async (tx) => {
+      // Advisory transaction lock prevents concurrent manual overrides from double-claiming the same RM pool
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(910421001)`;
 
-    if (d.clearOverride) {
-      const updated = await prisma.bagBomSpec.update({
+      const snap = await buildWipPlannerSnapshot(tx);
+      const row = snap.bagRows.find((r) => r.itemId === itemId);
+      if (!row) {
+        return { errorStatus: 404 as const, payload: { error: 'Bag BOM Spec not found for this item' } };
+      }
+
+      if (d.clearOverride) {
+        const updated = await tx.bagBomSpec.update({
+          where: { itemId },
+          data: {
+            isManualOverride: false,
+            manualOrderPcs: null,
+            extraBufferPcs: 0,
+            overrideReason: null,
+            overrideById: null,
+            overrideAt: null,
+          },
+        });
+        return {
+          ok: true as const,
+          cleared: true as const,
+          updated,
+          before: {
+            isManualOverride: row.override.isManualOverride,
+            manualOrderPcs: row.override.manualOrderPcs,
+            extraBufferPcs: row.override.extraBufferPcs,
+          },
+        };
+      }
+
+      const baseQty = d.manualOrderPcs != null ? d.manualOrderPcs : row.cascade.autoOrderBalPcs;
+      const extraQty = d.extraBufferPcs ?? 0;
+      const proposedTotal = baseQty + extraQty;
+
+      const check = validateBagManualOverride({
+        proposedTotalTargetPcs: proposedTotal,
+        autoOrderBalPcs: row.cascade.autoOrderBalPcs,
+        extraBufferPcs: extraQty,
+        rmCap: row.rmCap,
+      });
+      if (!check.ok) {
+        return {
+          errorStatus: 400 as const,
+          payload: {
+            error: check.error,
+            maxAllowedTotalPcs: row.rmCap.maxAllowedTotalPcs,
+            bounds: row.rmCap.bounds,
+          },
+        };
+      }
+
+      const updated = await tx.bagBomSpec.update({
         where: { itemId },
         data: {
-          isManualOverride: false,
-          manualOrderPcs: null,
-          extraBufferPcs: 0,
-          overrideReason: null,
-          overrideById: null,
-          overrideAt: null,
+          isManualOverride: true,
+          manualOrderPcs: d.manualOrderPcs != null ? d.manualOrderPcs : null,
+          extraBufferPcs: extraQty,
+          overrideReason: d.overrideReason || 'Manual quantity / buffer override',
+          autoOrderSnapshotPcs: row.cascade.autoOrderBalPcs,
+          overrideById: request.user.userId,
+          overrideAt: new Date(),
         },
       });
+
+      return {
+        ok: true as const,
+        cleared: false as const,
+        updated,
+        proposedTotal,
+        maxAllowedTotalPcs: row.rmCap.maxAllowedTotalPcs,
+        before: {
+          autoOrderBalPcs: row.cascade.autoOrderBalPcs,
+          manualOrderPcs: row.override.manualOrderPcs,
+          extraBufferPcs: row.override.extraBufferPcs,
+        },
+      };
+    });
+
+    if ('errorStatus' in result && result.errorStatus !== undefined) {
+      return reply.status(result.errorStatus).send(result.payload);
+    }
+
+    if (result.cleared) {
       await recordAuditLog(prisma, {
         userId: request.user.userId,
         action: 'WIP_MANUAL_OVERRIDE_CLEAR',
         entityType: 'BAG_BOM_SPEC',
-        entityId: updated.id,
-        before: {
-          isManualOverride: row.override.isManualOverride,
-          manualOrderPcs: row.override.manualOrderPcs,
-          extraBufferPcs: row.override.extraBufferPcs,
-        },
+        entityId: result.updated.id,
+        before: result.before,
         after: { isManualOverride: false, manualOrderPcs: null, extraBufferPcs: 0 },
       });
       return reply.send({ ok: true, cleared: true });
     }
 
-    const baseQty = d.manualOrderPcs != null ? d.manualOrderPcs : row.cascade.autoOrderBalPcs;
-    const extraQty = d.extraBufferPcs ?? 0;
-    const proposedTotal = baseQty + extraQty;
-
-    const check = validateBagManualOverride({
-      proposedTotalTargetPcs: proposedTotal,
-      autoOrderBalPcs: row.cascade.autoOrderBalPcs,
-      extraBufferPcs: extraQty,
-      rmCap: row.rmCap,
-    });
-    if (!check.ok) {
-      return reply.status(400).send({
-        error: check.error,
-        maxAllowedTotalPcs: row.rmCap.maxAllowedTotalPcs,
-        bounds: row.rmCap.bounds,
-      });
-    }
-
-    const updated = await prisma.bagBomSpec.update({
-      where: { itemId },
-      data: {
-        isManualOverride: true,
-        manualOrderPcs: d.manualOrderPcs != null ? d.manualOrderPcs : null,
-        extraBufferPcs: extraQty,
-        overrideReason: d.overrideReason || 'Manual quantity / buffer override',
-        autoOrderSnapshotPcs: row.cascade.autoOrderBalPcs,
-        overrideById: request.user.userId,
-        overrideAt: new Date(),
-      },
-    });
-
     await recordAuditLog(prisma, {
       userId: request.user.userId,
       action: 'WIP_MANUAL_OVERRIDE_SET',
       entityType: 'BAG_BOM_SPEC',
-      entityId: updated.id,
-      before: {
-        autoOrderBalPcs: row.cascade.autoOrderBalPcs,
-        manualOrderPcs: row.override.manualOrderPcs,
-        extraBufferPcs: row.override.extraBufferPcs,
-      },
+      entityId: result.updated.id,
+      before: result.before,
       after: {
         isManualOverride: true,
-        manualOrderPcs: updated.manualOrderPcs,
-        extraBufferPcs: updated.extraBufferPcs,
-        proposedTotal,
-        maxAllowedTotalPcs: row.rmCap.maxAllowedTotalPcs,
+        manualOrderPcs: result.updated.manualOrderPcs,
+        extraBufferPcs: result.updated.extraBufferPcs,
+        proposedTotal: result.proposedTotal,
+        maxAllowedTotalPcs: result.maxAllowedTotalPcs,
       },
     });
 
-    return reply.send({ ok: true, spec: updated, maxAllowedTotalPcs: row.rmCap.maxAllowedTotalPcs });
+    return reply.send({ ok: true, spec: result.updated, maxAllowedTotalPcs: result.maxAllowedTotalPcs });
   });
 
   // 4. Update Stage-wise WIP Stock (PNT, MET PET, LAM MTR, CS, PB, optionally Ready FG)
@@ -433,99 +463,123 @@ export async function wipPlanningRoutes(app: FastifyInstance) {
     }
     const d = parsed.data;
 
-    const snap = await buildWipPlannerSnapshot(prisma);
-    const row = snap.fabricRows.find((r) => r.itemId === itemId);
-    if (!row) {
-      return reply.status(404).send({ error: 'Fabric planning spec not found' });
-    }
+    const result = await prisma.$transaction(async (tx) => {
+      // Same advisory lock serializes Fabric & Bag RM cap allocations atomically
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(910421001)`;
 
-    if (d.clearOverride) {
-      const updated = await prisma.fabricPlanningSpec.update({
+      const snap = await buildWipPlannerSnapshot(tx);
+      const row = snap.fabricRows.find((r) => r.itemId === itemId);
+      if (!row) {
+        return { errorStatus: 404 as const, payload: { error: 'Fabric planning spec not found' } };
+      }
+
+      if (d.clearOverride) {
+        const updated = await tx.fabricPlanningSpec.update({
+          where: { itemId },
+          data: {
+            isManualOverride: false,
+            manualReqMtr: null,
+            extraBufferMtr: 0,
+            overrideReason: null,
+            overrideById: null,
+            overrideAt: null,
+            ...(d.runLooms !== undefined ? { runLooms: d.runLooms } : {}),
+            ...(d.loomCapacityMtrPerDay !== undefined ? { loomCapacityMtrPerDay: d.loomCapacityMtrPerDay } : {}),
+            ...(d.planningMode !== undefined ? { planningMode: d.planningMode } : {}),
+            ...(d.personName !== undefined ? { personName: d.personName } : {}),
+            ...(d.remark !== undefined ? { remark: d.remark } : {}),
+          },
+        });
+        return { ok: true as const, cleared: true as const, updated };
+      }
+
+      const isReqChange = d.manualReqMtr !== undefined || d.extraBufferMtr > 0;
+      const nextManualReq = d.manualReqMtr !== undefined ? d.manualReqMtr : row.override.manualReqMtr;
+      const nextExtra = d.extraBufferMtr ?? row.override.extraBufferMtr;
+      const baseReq = nextManualReq != null ? nextManualReq : row.orderReqMtr;
+      const proposedTotalMtr = baseReq + nextExtra;
+
+      if (isReqChange) {
+        // Allow reducing below auto orderReqMtr with zero extra buffer, otherwise enforce RM Cap
+        const allowsDownwardAdjust = nextExtra === 0 && proposedTotalMtr <= row.orderReqMtr;
+        if (!allowsDownwardAdjust && proposedTotalMtr > row.rmCap.maxAllowedTotalMtr + 0.01) {
+          return {
+            errorStatus: 400 as const,
+            payload: {
+              error: `Manual Fabric override (${proposedTotalMtr.toLocaleString()} mtr) exceeds available Fabric + Plastic Granules capacity (Max allowed: ${row.rmCap.maxAllowedTotalMtr.toLocaleString()} mtr = ${row.presentMtr.toLocaleString()} mtr stock + ${row.rmCap.weavableMtr.toLocaleString()} mtr weavable from free granules).`,
+              maxAllowedTotalMtr: row.rmCap.maxAllowedTotalMtr,
+              weavableMtr: row.rmCap.weavableMtr,
+            },
+          };
+        }
+      }
+
+      const updated = await tx.fabricPlanningSpec.update({
         where: { itemId },
         data: {
-          isManualOverride: false,
-          manualReqMtr: null,
-          extraBufferMtr: 0,
-          overrideReason: null,
-          overrideById: null,
-          overrideAt: null,
+          ...(isReqChange
+            ? {
+                isManualOverride: true,
+                manualReqMtr: nextManualReq,
+                extraBufferMtr: nextExtra,
+                overrideReason: d.overrideReason || 'Manual fabric requirement override',
+                autoOrderSnapshotMtr: row.orderReqMtr,
+                overrideById: request.user.userId,
+                overrideAt: new Date(),
+              }
+            : {}),
           ...(d.runLooms !== undefined ? { runLooms: d.runLooms } : {}),
           ...(d.loomCapacityMtrPerDay !== undefined ? { loomCapacityMtrPerDay: d.loomCapacityMtrPerDay } : {}),
           ...(d.planningMode !== undefined ? { planningMode: d.planningMode } : {}),
           ...(d.personName !== undefined ? { personName: d.personName } : {}),
           ...(d.remark !== undefined ? { remark: d.remark } : {}),
+          ...(d.pctGranule !== undefined ? { pctGranule: d.pctGranule } : {}),
+          ...(d.pctMod !== undefined ? { pctMod: d.pctMod } : {}),
+          ...(d.pctAh !== undefined ? { pctAh: d.pctAh } : {}),
+          ...(d.pctBp !== undefined ? { pctBp: d.pctBp } : {}),
+          ...(d.pctTpt !== undefined ? { pctTpt: d.pctTpt } : {}),
+          ...(d.pctElasto !== undefined ? { pctElasto: d.pctElasto } : {}),
         },
       });
+
+      return {
+        ok: true as const,
+        cleared: false as const,
+        isReqChange,
+        updated,
+        maxAllowedTotalMtr: row.rmCap.maxAllowedTotalMtr,
+      };
+    });
+
+    if ('errorStatus' in result && result.errorStatus !== undefined) {
+      return reply.status(result.errorStatus).send(result.payload);
+    }
+
+    if (result.cleared) {
       await recordAuditLog(prisma, {
         userId: request.user.userId,
         action: 'FABRIC_MANUAL_OVERRIDE_CLEAR',
         entityType: 'FABRIC_PLANNING_SPEC',
-        entityId: updated.id,
+        entityId: result.updated.id,
         after: { isManualOverride: false },
       });
-      return reply.send({ ok: true, spec: updated });
+      return reply.send({ ok: true, spec: result.updated });
     }
-
-    const isReqChange = d.manualReqMtr !== undefined || d.extraBufferMtr > 0;
-    const nextManualReq = d.manualReqMtr !== undefined ? d.manualReqMtr : row.override.manualReqMtr;
-    const nextExtra = d.extraBufferMtr ?? row.override.extraBufferMtr;
-    const baseReq = nextManualReq != null ? nextManualReq : row.orderReqMtr;
-    const proposedTotalMtr = baseReq + nextExtra;
-
-    if (isReqChange) {
-      // Allow reducing below auto orderReqMtr with zero extra buffer, otherwise enforce RM Cap
-      const allowsDownwardAdjust = nextExtra === 0 && proposedTotalMtr <= row.orderReqMtr;
-      if (!allowsDownwardAdjust && proposedTotalMtr > row.rmCap.maxAllowedTotalMtr + 0.01) {
-        return reply.status(400).send({
-          error: `Manual Fabric override (${proposedTotalMtr.toLocaleString()} mtr) exceeds available Fabric + Plastic Granules capacity (Max allowed: ${row.rmCap.maxAllowedTotalMtr.toLocaleString()} mtr = ${row.presentMtr.toLocaleString()} mtr stock + ${row.rmCap.weavableMtr.toLocaleString()} mtr weavable from free granules).`,
-          maxAllowedTotalMtr: row.rmCap.maxAllowedTotalMtr,
-          weavableMtr: row.rmCap.weavableMtr,
-        });
-      }
-    }
-
-    const updated = await prisma.fabricPlanningSpec.update({
-      where: { itemId },
-      data: {
-        ...(isReqChange
-          ? {
-              isManualOverride: true,
-              manualReqMtr: nextManualReq,
-              extraBufferMtr: nextExtra,
-              overrideReason: d.overrideReason || 'Manual fabric requirement override',
-              autoOrderSnapshotMtr: row.orderReqMtr,
-              overrideById: request.user.userId,
-              overrideAt: new Date(),
-            }
-          : {}),
-        ...(d.runLooms !== undefined ? { runLooms: d.runLooms } : {}),
-        ...(d.loomCapacityMtrPerDay !== undefined ? { loomCapacityMtrPerDay: d.loomCapacityMtrPerDay } : {}),
-        ...(d.planningMode !== undefined ? { planningMode: d.planningMode } : {}),
-        ...(d.personName !== undefined ? { personName: d.personName } : {}),
-        ...(d.remark !== undefined ? { remark: d.remark } : {}),
-        ...(d.pctGranule !== undefined ? { pctGranule: d.pctGranule } : {}),
-        ...(d.pctMod !== undefined ? { pctMod: d.pctMod } : {}),
-        ...(d.pctAh !== undefined ? { pctAh: d.pctAh } : {}),
-        ...(d.pctBp !== undefined ? { pctBp: d.pctBp } : {}),
-        ...(d.pctTpt !== undefined ? { pctTpt: d.pctTpt } : {}),
-        ...(d.pctElasto !== undefined ? { pctElasto: d.pctElasto } : {}),
-      },
-    });
 
     await recordAuditLog(prisma, {
       userId: request.user.userId,
-      action: isReqChange ? 'FABRIC_MANUAL_OVERRIDE_SET' : 'FABRIC_PLAN_UPDATE',
+      action: result.isReqChange ? 'FABRIC_MANUAL_OVERRIDE_SET' : 'FABRIC_PLAN_UPDATE',
       entityType: 'FABRIC_PLANNING_SPEC',
-      entityId: updated.id,
+      entityId: result.updated.id,
       after: {
-        isManualOverride: updated.isManualOverride,
-        manualReqMtr: updated.manualReqMtr,
-        extraBufferMtr: updated.extraBufferMtr,
-        runLooms: updated.runLooms,
+        isManualOverride: result.updated.isManualOverride,
+        manualReqMtr: result.updated.manualReqMtr,
+        extraBufferMtr: result.updated.extraBufferMtr,
+        runLooms: result.updated.runLooms,
       },
     });
 
-    return reply.send({ ok: true, spec: updated, maxAllowedTotalMtr: row.rmCap.maxAllowedTotalMtr });
+    return reply.send({ ok: true, spec: result.updated, maxAllowedTotalMtr: result.maxAllowedTotalMtr });
   });
 
   // 9. BOPP ORDER SHEET Schedule CRUD + Sync from NEW WIP

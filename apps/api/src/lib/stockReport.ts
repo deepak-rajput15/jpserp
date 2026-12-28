@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
+import { VALUATION_META_BY_CODE, type ValuationType } from '@jps/shared';
 import { prisma } from './prisma.js';
+import { computeItemValuationsBatch } from './itemValuation.js';
 
 export type ReportPeriodType = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type YearMode = 'CALENDAR' | 'FY';
@@ -195,8 +197,19 @@ export async function generateStockReport(params: {
   q?: string;
   scope?: 'ALL' | 'WITH_STOCK_OR_ACTIVITY' | 'MOVEMENTS_ONLY';
   allowRates: boolean;
+  valuationType?: ValuationType;
+  valuationFromDate?: string;
 }) {
-  const { period, categoryCode, group, q, scope = 'ALL', allowRates } = params;
+  const {
+    period,
+    categoryCode,
+    group,
+    q,
+    scope = 'ALL',
+    allowRates,
+    valuationType = 'LATEST_PURCHASE_PRICE',
+    valuationFromDate,
+  } = params;
   const GROUP_ALIASES: Record<string, string> = {
     RAW_MATERIAL: 'RM',
     FINISHED_GOODS: 'FG',
@@ -347,6 +360,18 @@ export async function generateStockReport(params: {
     ORDER BY c.key_number ASC, i.display_name ASC
   `;
 
+  const valuationMap =
+    allowRates && rawItems.length > 0
+      ? await computeItemValuationsBatch(
+          prisma,
+          rawItems.map((r) => r.item_id),
+          {
+            valuationType,
+            fromDate: valuationFromDate,
+          }
+        )
+      : null;
+
   const allMapped = rawItems
     .map((r) => {
       const openingKg = round3(Number(r.carried_before_kg) + Number(r.init_opening_kg));
@@ -370,8 +395,11 @@ export async function generateStockReport(params: {
       const productionConsumeNos = Number(r.prod_consume_nos);
       const closingNos = openingNos + inwardNos + productionInNos - outwardNos - productionConsumeNos;
 
-      const rateNum = r.avg_rate ? Number(r.avg_rate) : null;
-      const avgRatePerKg = allowRates && rateNum && rateNum > 0 ? round2(rateNum) : null;
+      const itemVal = valuationMap?.get(r.item_id) ?? null;
+      const fallbackRate = r.avg_rate ? Number(r.avg_rate) : null;
+      const resolvedRate =
+        itemVal != null ? itemVal.selectedRate : fallbackRate && fallbackRate > 0 ? round2(fallbackRate) : null;
+      const avgRatePerKg = allowRates && resolvedRate != null && resolvedRate > 0 ? round2(resolvedRate) : null;
       const closingValueInr =
         avgRatePerKg != null ? round2(Math.max(0, closingKg) * avgRatePerKg) : null;
 
@@ -410,6 +438,9 @@ export async function generateStockReport(params: {
         closingNos,
         txnCount: Number(r.txn_count),
         avgRatePerKg,
+        valuationRate: avgRatePerKg,
+        valuationSource: allowRates ? itemVal?.selectedSource ?? null : null,
+        valuation: allowRates ? itemVal : null,
         closingValueInr,
       };
     })
@@ -788,9 +819,18 @@ export async function generateStockReport(params: {
     closingRolls: closingRollsMap.get(r.itemId) ?? [],
   }));
 
+  const valMeta = VALUATION_META_BY_CODE.get(valuationType);
   return {
     period,
     timelineUnit: useMonthlyBuckets ? ('MONTH' as const) : ('DAY' as const),
+    valuationMeta: allowRates
+      ? {
+          valuationType,
+          label: valMeta?.label ?? 'Latest purchase price',
+          shortLabel: valMeta?.shortLabel ?? 'Latest Price',
+          fromDate: valuationFromDate ?? null,
+        }
+      : null,
     summary,
     categorySummary,
     rows: enrichedRows,

@@ -10,9 +10,11 @@ import {
   parseUnlamFabricSpec,
   resolveSplitUnitWeights,
   updateItemSchema,
+  valuationTypeSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { computeItemValuationsBatch } from '../lib/itemValuation.js';
 import { upsertBagBomSpecTx } from '../lib/wipEngine.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
@@ -82,6 +84,8 @@ export async function masterRoutes(app: FastifyInstance) {
         group?: 'RM' | 'WIP' | 'FG';
         q?: string;
         limit?: string;
+        valuationType?: string;
+        valuationFromDate?: string;
       };
 
       const limit = Math.min(Number(query.limit ?? 200) || 200, 2000);
@@ -138,6 +142,28 @@ export async function masterRoutes(app: FastifyInstance) {
         orderBy: [{ category: { keyNumber: 'asc' } }, { displayName: 'asc' }],
         take: limit,
       });
+
+      const allowRates = canUserViewRates(request.user);
+      if (allowRates && items.length > 0) {
+        const parsedValType = query.valuationType ? valuationTypeSchema.safeParse(query.valuationType) : null;
+        const valMap = await computeItemValuationsBatch(
+          prisma,
+          items.map((it) => it.id),
+          {
+            valuationType: parsedValType?.success ? parsedValType.data : 'LATEST_PURCHASE_PRICE',
+            fromDate:
+              query.valuationFromDate && /^\d{4}-\d{2}-\d{2}$/.test(query.valuationFromDate)
+                ? query.valuationFromDate
+                : undefined,
+          }
+        );
+        const enriched = items.map((it) => ({
+          ...it,
+          valuation: valMap.get(it.id) ?? null,
+          valuationRate: valMap.get(it.id)?.selectedRate ?? null,
+        }));
+        return replyWithRateMask(reply, request.user, { items: enriched });
+      }
 
       return replyWithRateMask(reply, request.user, { items });
     }

@@ -20,7 +20,6 @@ import {
   BarChart3,
   Sparkles,
   Layers,
-  Mic,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken, type SessionUser } from './lib/api';
 import { LoginView } from './components/LoginView';
@@ -41,6 +40,7 @@ import { MyProfileView } from './components/MyProfileView';
 import { NotificationBell } from './components/NotificationBell';
 import { UserAvatar } from './components/erp/UserAvatar';
 import { FloatingAiVoiceWidget } from './components/erp/FloatingAiVoiceWidget';
+import { SiriOrbIcon } from './components/erp/SiriOrbIcon';
 
 type ActiveTab =
   | 'dashboard'
@@ -732,9 +732,9 @@ export function App() {
               type="button"
               onClick={() => setVoiceAssistantOpen((v) => !v)}
               title="Toggle Floating AI Voice Assistant"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full bg-slate-950 hover:bg-slate-900 text-white text-xs font-semibold shadow-sm ring-1 ring-white/15 cursor-pointer transition-colors"
             >
-              <Mic className="w-3.5 h-3.5" />
+              <SiriOrbIcon size={20} />
               <span className="hidden sm:inline">AI Voice</span>
             </button>
             <NotificationBell

@@ -26,7 +26,7 @@ async function start() {
     }
   }
 
-  const app = await buildApp();
+  const app = await buildApp({ verifyUserInDb: true });
   try {
     await app.listen({ port: PORT, host: HOST });
     console.log(`JPS ERP API running at http://${HOST}:${PORT}`);

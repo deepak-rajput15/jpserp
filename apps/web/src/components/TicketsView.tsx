@@ -23,7 +23,8 @@ import {
   ErpTextarea,
   erpControlClass,
 } from './erp/ErpFormKit';
-import { ErpPagination, usePagination } from './erp/ErpTableKit';
+import { ErpExcelButton, ErpPagination, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 
 type TicketStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CLOSED';
 type TicketPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
@@ -402,9 +403,42 @@ export function TicketsView({
       {/* Split Layout: Paginated Ticket List (Left) + Selected Thread & Resolution (Right) */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 min-h-[240px] flex flex-col overflow-hidden">
-          <div className="shrink-0 px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+          <div className="shrink-0 px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span className="font-bold text-slate-800">Department Action &amp; Issue Queue ({tickets.length})</span>
-            <span>Select a ticket to inspect comments or resolve</span>
+            <div className="flex items-center gap-2">
+              <span className="hidden sm:inline text-[11px] text-slate-500">Select a ticket to inspect</span>
+              <ErpExcelButton
+                compact
+                disabled={tickets.length === 0}
+                onClick={() =>
+                  downloadExcelWorkbook({
+                    fileName: `JPS_Tickets_Alerts_${getExportDateStamp()}.xlsx`,
+                    sheets: [
+                      {
+                        name: 'Tickets & Alerts',
+                        title: 'JPS Cloud ERP — Support Tickets & Workflow Alerts',
+                        subtitle: `Exported: ${getExportDateStamp()} · Total Tickets: ${tickets.length}`,
+                        headers: ['S/N', 'Ticket No', 'Title', 'Category', 'Priority', 'Status', 'Target Dept', 'Ref Code', 'Created By', 'Assigned To', 'Description', 'Resolution Note'],
+                        rows: tickets.map((t, i) => [
+                          i + 1,
+                          t.ticketNumber,
+                          t.title,
+                          CATEGORY_LABELS[t.category] || t.category,
+                          t.priority,
+                          t.status,
+                          t.targetDepartment ? DEPARTMENT_LABELS[t.targetDepartment] || t.targetDepartment : '',
+                          t.relatedRefCode || '',
+                          t.createdBy?.name || '',
+                          t.assignedTo?.name || '',
+                          t.description || '',
+                          t.resolutionNote || '',
+                        ]),
+                      },
+                    ],
+                  })
+                }
+              />
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">

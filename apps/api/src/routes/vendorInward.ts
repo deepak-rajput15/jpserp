@@ -17,13 +17,23 @@ import {
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
 import { replyWithRateMask, requireModule, requirePermission, type AuthUser } from '../plugins/auth.js';
+import { createRateLimiter } from '../lib/rateLimit.js';
+import { applySafeFileHeaders } from '../lib/safeFileHeaders.js';
+import { decryptSecret } from '../lib/secretCrypto.js';
 import { runVendorInwardExtraction, type VendorInwardStageId } from '../lib/vendorInwardExtractor.js';
 import { matchVendorInwardDraft } from '../lib/vendorInwardMatcher.js';
 import { getOrSeedCompanyProfile } from './company.js';
 
+const vendorInwardExtractLimiter = createRateLimiter({
+  name: 'vendor-inward-extract',
+  max: 10,
+  windowMs: 60_000,
+  errorMessage: 'Too many vendor bill extractions in one minute. Please wait briefly.',
+});
+
 function resolveGeminiRuntimeConfig(profileKey?: string | null) {
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
-  const dbKey = (profileKey || '').trim();
+  const dbKey = decryptSecret(profileKey);
   const envUsd = Number(process.env.AI_USD_INR_RATE);
   return {
     activeKey: envKey || dbKey,
@@ -168,7 +178,7 @@ export async function vendorInwardRoutes(app: FastifyInstance) {
     '/api/v1/inventory/ai-inward/extract',
     {
       bodyLimit: 25 * 1024 * 1024,
-      preHandler: [app.authenticate, requirePermission('INWARD_CREATE'), requireModule('STORE')],
+      preHandler: [app.authenticate, requirePermission('INWARD_CREATE'), requireModule('STORE'), vendorInwardExtractLimiter],
     },
     async (request, reply) => {
       const parsed = extractCustomerPoSchema.safeParse(request.body);
@@ -674,8 +684,7 @@ export async function vendorInwardRoutes(app: FastifyInstance) {
         select: { fileName: true, mimeType: true, fileData: true },
       });
       if (!doc) return reply.status(404).send({ error: 'Vendor bill file not found' });
-      reply.header('Content-Type', doc.mimeType || 'application/octet-stream');
-      reply.header('Content-Disposition', `inline; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`);
+      applySafeFileHeaders(reply, doc.fileName, doc.mimeType, true);
       return reply.send(Buffer.from(doc.fileData));
     }
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { ChevronDown, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
 import type { SessionUser } from '../../lib/api';
 import { ErpVoiceAssistantPanel } from './ErpVoiceAssistantPanel';
+import { SiriOrbIcon } from './SiriOrbIcon';
 
 interface OrbOffset {
   right: number;
@@ -9,7 +10,7 @@ interface OrbOffset {
 }
 
 const DEFAULT_OFFSET: OrbOffset = { right: 24, bottom: 24 };
-const ORB_SIZE = 62;
+const ORB_SIZE = 66;
 const POS_STORAGE_KEY = 'jps_ai_orb_pos';
 
 function clampOffset(offset: OrbOffset): OrbOffset {
@@ -20,63 +21,6 @@ function clampOffset(offset: OrbOffset): OrbOffset {
     right: Math.min(maxRight, Math.max(12, Math.round(offset.right))),
     bottom: Math.min(maxBottom, Math.max(12, Math.round(offset.bottom))),
   };
-}
-
-function NeuralVoiceOrbIcon({
-  recording,
-  loading,
-  speaking,
-  open,
-}: {
-  recording: boolean;
-  loading: boolean;
-  speaking: boolean;
-  open: boolean;
-}) {
-  if (open) {
-    return <ChevronDown className="w-6 h-6 text-white drop-shadow-sm transition-transform duration-200" />;
-  }
-
-  return (
-    <div className="relative flex items-center justify-center w-8 h-8">
-      {/* Live voice equalizer bars inside the orb */}
-      <div className="flex items-center justify-center gap-[3px] h-6">
-        {[
-          { h: 10, delay: '0ms', dur: recording ? '0.45s' : speaking ? '0.6s' : '1.35s' },
-          { h: 18, delay: '140ms', dur: recording ? '0.38s' : speaking ? '0.52s' : '1.15s' },
-          { h: 24, delay: '260ms', dur: recording ? '0.42s' : speaking ? '0.55s' : '1.05s' },
-          { h: 16, delay: '120ms', dur: recording ? '0.36s' : speaking ? '0.58s' : '1.25s' },
-          { h: 10, delay: '220ms', dur: recording ? '0.48s' : speaking ? '0.64s' : '1.4s' },
-        ].map((bar, idx) => (
-          <span
-            key={idx}
-            className={`w-[3px] rounded-full jps-orb-bar transition-colors ${
-              recording
-                ? 'bg-gradient-to-t from-amber-200 via-white to-rose-100'
-                : loading
-                ? 'bg-gradient-to-t from-cyan-200 via-white to-indigo-100'
-                : 'bg-gradient-to-t from-cyan-300 via-white to-fuchsia-200'
-            }`}
-            style={{
-              height: `${bar.h}px`,
-              animationDelay: bar.delay,
-              animationDuration: bar.dur,
-            }}
-          />
-        ))}
-      </div>
-
-      {/* Tiny sparkling neural star crest */}
-      <svg
-        viewBox="0 0 16 16"
-        className="w-3.5 h-3.5 absolute -top-1.5 -right-2 text-amber-200 drop-shadow-[0_0_6px_rgba(253,230,138,0.9)]"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <path d="M8 0.5L9.55 6.45L15.5 8L9.55 9.55L8 15.5L6.45 9.55L0.5 8L6.45 6.45L8 0.5Z" />
-      </svg>
-    </div>
-  );
 }
 
 export function FloatingAiVoiceWidget({
@@ -223,49 +167,53 @@ export function FloatingAiVoiceWidget({
           expanded
             ? 'w-[min(740px,calc(100vw-24px))]'
             : 'w-[min(450px,calc(100vw-24px))]'
-        } max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:bottom-[86px] max-sm:top-auto max-sm:w-auto rounded-2xl shadow-[0_24px_70px_-14px_rgba(30,27,75,0.45)] ring-1 ring-indigo-200/80 bg-white overflow-hidden`}
+        } max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:bottom-[86px] max-sm:top-auto max-sm:w-auto`}
       >
-        <ErpVoiceAssistantPanel
-          user={user}
-          compact={!expanded}
-          expanded={expanded}
-          currentTab={currentTab}
-          onVoiceStateChange={setVoiceState}
-          onNavigateTab={(next) => {
-            onNavigateTab(next);
-            onOpenChange(false);
-          }}
-          headerActions={
-            <div className="flex items-center gap-1 ml-0.5 pl-1 border-l border-white/25">
-              {isMovedFromCorner && (
+        <button
+          type="button"
+          onClick={() => onOpenChange(false)}
+          aria-label="Close AI Assistant"
+          title="Close AI Assistant (Esc)"
+          className="absolute -top-3 -right-3 z-20 w-7 h-7 rounded-full bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200 shadow-[0_4px_14px_rgba(15,23,42,0.2)] flex items-center justify-center transition-all hover:scale-105 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5 stroke-[2.5]" />
+        </button>
+
+        <div className="rounded-2xl shadow-[0_24px_70px_-14px_rgba(30,27,75,0.45)] ring-1 ring-indigo-200/80 bg-white overflow-hidden">
+          <ErpVoiceAssistantPanel
+            user={user}
+            compact={!expanded}
+            expanded={expanded}
+            currentTab={currentTab}
+            onVoiceStateChange={setVoiceState}
+            onNavigateTab={(next) => {
+              onNavigateTab(next);
+              onOpenChange(false);
+            }}
+            headerActions={
+              <div className="flex items-center gap-1 ml-0.5 pl-1 border-l border-white/25">
+                {isMovedFromCorner && (
+                  <button
+                    type="button"
+                    onClick={resetToCorner}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
+                    title="Snap popup back to bottom-right"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={resetToCorner}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
-                  title="Snap popup back to bottom-right"
+                  onClick={() => setExpanded((e) => !e)}
+                  className="hidden sm:inline-flex p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
+                  title={expanded ? 'Compact popup size' : 'Expand popup window'}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="hidden sm:inline-flex p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
-                title={expanded ? 'Compact popup size' : 'Expand popup window'}
-              >
-                {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenChange(false)}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
-                title="Minimize AI Assistant (Esc)"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          }
-        />
+              </div>
+            }
+          />
+        </div>
       </div>
 
       {/* Innovative Floating Neural Voice Orb Launcher */}
@@ -306,83 +254,59 @@ export function FloatingAiVoiceWidget({
               ? 'Minimize AI Assistant (drag to move)'
               : 'Click to open AI Voice Assistant · Drag to reposition'
           }
-          className={`relative w-[62px] h-[62px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400/50 touch-none ${
+          className={`relative w-[66px] h-[66px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-4 focus-visible:ring-cyan-400/50 touch-none ${
             !open && !isDragging ? 'jps-orb-float' : ''
           }`}
         >
-          {/* Outer breathing sonar aura ring */}
-          {!open && (
-            <>
-              <span
-                className={`absolute inset-0 rounded-full pointer-events-none ${
-                  voiceState.recording
-                    ? 'bg-rose-500/40 jps-orb-ripple-fast'
-                    : voiceState.loading || voiceState.speaking
-                    ? 'bg-cyan-400/40 jps-orb-ripple-fast'
-                    : 'bg-indigo-500/35 jps-orb-ripple'
-                }`}
-              />
-              <span
-                className="absolute inset-0 rounded-full pointer-events-none bg-violet-500/25 jps-orb-ripple"
-                style={{ animationDelay: '1.2s' }}
-              />
-            </>
-          )}
-
-          {/* Rotating luminous conic aurora ring */}
+          {/* Soft ambient Siri chromatic bloom behind the orb */}
           <span
-            className={`absolute -inset-[2px] rounded-full p-[2.5px] pointer-events-none shadow-[0_10px_30px_-4px_rgba(79,70,229,0.65)] ${
+            className={`absolute -inset-2 rounded-full pointer-events-none blur-xl transition-all duration-300 ${
               voiceState.recording
-                ? 'jps-orb-spin-fast'
+                ? 'opacity-80 scale-110'
                 : voiceState.loading || voiceState.speaking
-                ? 'jps-orb-spin-fast'
-                : 'jps-orb-spin'
+                ? 'opacity-75 scale-105'
+                : 'opacity-55 group-hover:opacity-85 group-hover:scale-110'
             }`}
             style={{
               background: voiceState.recording
-                ? 'conic-gradient(from 0deg, #f43f5e, #fb923c, #fde047, #ec4899, #f43f5e)'
-                : 'conic-gradient(from 0deg, #6366f1, #a855f7, #06b6d4, #38bdf8, #ec4899, #6366f1)',
+                ? 'radial-gradient(circle, rgba(244,63,94,0.8) 0%, rgba(251,146,60,0.45) 48%, rgba(0,0,0,0) 75%)'
+                : 'radial-gradient(circle, rgba(56,189,248,0.65) 0%, rgba(168,85,247,0.5) 42%, rgba(236,72,153,0.35) 62%, rgba(0,0,0,0) 78%)',
             }}
           />
 
-          {/* Obsidian-Sapphire Glass Core */}
-          <span
-            className={`relative w-[56px] h-[56px] rounded-full flex items-center justify-center shadow-inner overflow-hidden transition-transform duration-200 group-hover:scale-[1.04] ${
-              voiceState.recording
-                ? 'bg-gradient-to-br from-rose-600 via-orange-600 to-amber-500'
-                : open
-                ? 'bg-gradient-to-br from-slate-900 via-indigo-900 to-violet-900'
-                : 'bg-[radial-gradient(circle_at_30%_25%,rgba(129,140,248,0.95),rgba(79,70,229,0.96)_38%,rgba(15,23,42,0.98)_100%)]'
-            }`}
-          >
-            {/* Top glass specular highlight */}
-            <span className="pointer-events-none absolute -top-2 left-2 w-10 h-6 rounded-full bg-white/25 blur-[6px]" />
-
-            <NeuralVoiceOrbIcon
-              recording={voiceState.recording}
-              loading={voiceState.loading}
-              speaking={voiceState.speaking}
-              open={open}
-            />
-          </span>
-
-          {/* Orbiting neural satellite node */}
+          {/* Subtle sonar halo ripple when listening / active */}
           {!open && (
             <span
-              className="pointer-events-none absolute w-2.5 h-2.5 rounded-full bg-cyan-300 shadow-[0_0_10px_2px_rgba(34,211,238,0.95)] ring-1 ring-white/80 jps-orb-orbit"
-              aria-hidden="true"
+              className={`absolute inset-0 rounded-full pointer-events-none ${
+                voiceState.recording
+                  ? 'bg-rose-500/35 jps-orb-ripple-fast'
+                  : voiceState.loading || voiceState.speaking
+                  ? 'bg-cyan-400/30 jps-orb-ripple-fast'
+                  : 'bg-sky-400/20 jps-orb-ripple'
+              }`}
             />
           )}
 
-          {/* Tiny live online status dot */}
-          {!open && (
+          {/* Apple Siri-inspired fluid glass sphere */}
+          <span className="relative rounded-full flex items-center justify-center transition-transform duration-200 group-hover:scale-[1.06] shadow-[0_14px_34px_-6px_rgba(15,23,42,0.75)]">
+            <SiriOrbIcon
+              size={64}
+              recording={voiceState.recording}
+              loading={voiceState.loading}
+              speaking={voiceState.speaking}
+            />
+            {open && (
+              <span className="absolute inset-0 rounded-full bg-slate-950/35 backdrop-blur-[1px] flex items-center justify-center">
+                <ChevronDown className="w-6 h-6 text-white drop-shadow-md" />
+              </span>
+            )}
+          </span>
+
+          {/* Minimal live status indicator */}
+          {!open && (voiceState.recording || voiceState.loading) && (
             <span
-              className={`absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full ring-2 ring-white shadow-sm ${
-                voiceState.recording
-                  ? 'bg-rose-500'
-                  : voiceState.loading
-                  ? 'bg-amber-400'
-                  : 'bg-emerald-400'
+              className={`absolute top-1 right-1 w-3 h-3 rounded-full ring-2 ring-white shadow-sm ${
+                voiceState.recording ? 'bg-rose-500 animate-ping' : 'bg-cyan-400 animate-pulse'
               }`}
               aria-hidden="true"
             />

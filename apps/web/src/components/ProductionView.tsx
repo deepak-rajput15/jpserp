@@ -20,7 +20,8 @@ import {
   ErpSearchSelect,
   ErpSelect,
 } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 
 type ProdTab = 'overview' | 'new_job' | 'party_kp' | 'wastage';
 
@@ -334,16 +335,51 @@ export function ProductionView({ user }: { user: SessionUser }) {
             pagination={jobsPagination}
             itemLabel="production jobs"
             header={
-              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900">Production &amp; Lamination Jobs ({jobs.length})</h3>
-                {canCreate && (
-                  <button
-                    onClick={() => setTab('new_job')}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> New Run
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  <ErpExcelButton
+                    compact
+                    disabled={jobs.length === 0}
+                    onClick={() =>
+                      downloadExcelWorkbook({
+                        fileName: `JPS_Production_Runs_${getExportDateStamp()}.xlsx`,
+                        sheets: [
+                          {
+                            name: 'Production Runs',
+                            title: 'JPS Cloud ERP — Looms, Lamination & Extrusion Runs',
+                            subtitle: `Exported: ${getExportDateStamp()} · Total Runs: ${jobs.length}`,
+                            headers: ['S/N', 'Job Code', 'Date', 'Shift', 'Stage / Type', 'Machine', 'Job Name', 'Party', 'Input (kg)', 'Output (kg)', 'Wastage (kg)', 'Yield %', 'Wastage %', 'Status'],
+                            rows: jobs.map((j, i) => [
+                              i + 1,
+                              j.jobCode,
+                              j.jobDate.slice(0, 10),
+                              j.shift,
+                              j.jobType.replace(/_/g, ' '),
+                              j.machineNo || '',
+                              j.jobName,
+                              j.party?.name || '',
+                              Number(j.totalInputKg || 0),
+                              Number(j.totalOutputKg || 0),
+                              Number(j.totalWastageKg || 0),
+                              Number(j.yieldPercent || 0),
+                              Number(j.wastagePercent || 0),
+                              j.status,
+                            ]),
+                          },
+                        ],
+                      })
+                    }
+                  />
+                  {canCreate && (
+                    <button
+                      onClick={() => setTab('new_job')}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> New Run
+                    </button>
+                  )}
+                </div>
               </div>
             }
           >
@@ -725,22 +761,54 @@ export function ProductionView({ user }: { user: SessionUser }) {
           pagination={kpPagination}
           itemLabel="party KP jobs"
           header={
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Party Kraft Paper (KP) Lamination Jobwork ({partyKpJobs.length})</h3>
                 <p className="text-xs text-slate-500">Covers "Laminated Fabric With Party KP" &amp; "Lamination On KP" modules</p>
               </div>
-              {canCreate && (
-                <button
-                  onClick={() => {
-                    setJobType('PARTY_KP_LAMINATION');
-                    setTab('new_job');
-                  }}
-                  className="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold"
-                >
-                  + New Party KP Run
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                <ErpExcelButton
+                  compact
+                  disabled={partyKpJobs.length === 0}
+                  onClick={() =>
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Party_KP_Jobwork_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'Party KP Jobwork',
+                          title: 'JPS Cloud ERP — Party KP Lamination Jobwork',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total: ${partyKpJobs.length}`,
+                          headers: ['S/N', 'Job Code', 'Date', 'Party', 'Job Name', 'Type', 'Input (kg)', 'Output (kg)', 'Wastage (kg)', 'Yield %', 'Status'],
+                          rows: partyKpJobs.map((j, i) => [
+                            i + 1,
+                            j.jobCode,
+                            j.jobDate.slice(0, 10),
+                            j.party?.name || 'Walk-in Party',
+                            j.jobName,
+                            j.jobType.replace(/_/g, ' '),
+                            Number(j.totalInputKg || 0),
+                            Number(j.totalOutputKg || 0),
+                            Number(j.totalWastageKg || 0),
+                            Number(j.yieldPercent || 0),
+                            j.status,
+                          ]),
+                        },
+                      ],
+                    })
+                  }
+                />
+                {canCreate && (
+                  <button
+                    onClick={() => {
+                      setJobType('PARTY_KP_LAMINATION');
+                      setTab('new_job');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold"
+                  >
+                    + New Party KP Run
+                  </button>
+                )}
+              </div>
             </div>
           }
         >
@@ -797,8 +865,35 @@ export function ProductionView({ user }: { user: SessionUser }) {
             pagination={wastagePagination}
             itemLabel="wastage entries"
             header={
-              <div className="px-4 py-3 border-b text-sm font-bold text-slate-900">
-                Wastage &amp; Scrap Register ({wastages.length})
+              <div className="px-4 py-3 border-b flex items-center justify-between gap-2 text-sm font-bold text-slate-900">
+                <span>Wastage &amp; Scrap Register ({wastages.length})</span>
+                <ErpExcelButton
+                  compact
+                  disabled={wastages.length === 0}
+                  onClick={() =>
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Wastage_Register_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'Wastage & Scrap',
+                          title: 'JPS Cloud ERP — Wastage & Reprocess Register',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total Entries: ${wastages.length}`,
+                          headers: ['S/N', 'Job Code', 'Job Date', 'Job Name', 'Wastage Type', 'Scrap Roll No', 'Weight (kg)', 'Reprocessable'],
+                          rows: wastages.map((w, i) => [
+                            i + 1,
+                            w.job.jobCode,
+                            w.job.jobDate.slice(0, 10),
+                            w.job.jobName,
+                            w.wastageType.replace(/_/g, ' '),
+                            w.stockUnit?.rollNo || '',
+                            Number(w.kg || 0),
+                            w.reprocessable ? 'Yes' : 'No',
+                          ]),
+                        },
+                      ],
+                    })
+                  }
+                />
               </div>
             }
           >

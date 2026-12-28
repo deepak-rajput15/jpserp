@@ -14,14 +14,31 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
-import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
+import { replyWithRateMask, requireModule, requirePermission } from '../plugins/auth.js';
+import { createRateLimiter } from '../lib/rateLimit.js';
+import { applySafeFileHeaders } from '../lib/safeFileHeaders.js';
+import { decryptSecret, encryptSecret } from '../lib/secretCrypto.js';
 import { runCustomerPoExtraction } from '../lib/customerPoExtractor.js';
 import { matchCustomerPoDraft, normalizeCustomerOrderLines } from '../lib/customerPoMatcher.js';
 import { getOrSeedCompanyProfile } from './company.js';
 
+const CUSTOMER_PO_MODULES: Array<'DISPATCH' | 'PROCUREMENT' | 'OVERVIEW' | 'MASTERS'> = [
+  'DISPATCH',
+  'PROCUREMENT',
+  'OVERVIEW',
+  'MASTERS',
+];
+
+const customerPoExtractLimiter = createRateLimiter({
+  name: 'customer-po-extract',
+  max: 10,
+  windowMs: 60_000,
+  errorMessage: 'Too many PO extractions in one minute. Please wait briefly.',
+});
+
 function resolveGeminiConfig(profileKey?: string | null) {
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
-  const dbKey = (profileKey || '').trim();
+  const dbKey = decryptSecret(profileKey);
   const activeKey = envKey || dbKey;
   const envUsdInr = Number(process.env.AI_USD_INR_RATE);
   return {
@@ -113,7 +130,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // Check whether Gemini API Key & Optimization settings are configured (never exposes raw secret)
   app.get(
     '/api/v1/customer-orders/ai-status',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_READ')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_READ')] },
     async (_request, reply) => {
       const profile = await getOrSeedCompanyProfile();
       const cfg = resolveGeminiConfig(profile.geminiApiKey);
@@ -142,8 +159,10 @@ export async function customerOrderRoutes(app: FastifyInstance) {
       const nextKey = d.clearApiKey
         ? null
         : d.geminiApiKey !== undefined && d.geminiApiKey.trim().length > 0
-          ? d.geminiApiKey.trim()
-          : profile.geminiApiKey;
+          ? encryptSecret(d.geminiApiKey.trim())
+          : profile.geminiApiKey
+            ? encryptSecret(decryptSecret(profile.geminiApiKey))
+            : null;
       const nextBudget = d.aiThinkingBudget !== undefined ? d.aiThinkingBudget : profile.aiThinkingBudget;
 
       const updated = await prisma.companyProfile.update({
@@ -181,7 +200,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // AI Token Usage & Costing Summary + Audit Log (Protected by VIEW_RATES)
   app.get(
     '/api/v1/customer-orders/ai-usage',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_READ'), requirePermission('VIEW_RATES')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_READ'), requirePermission('VIEW_RATES')] },
     async (_request, reply) => {
       const profile = await getOrSeedCompanyProfile();
       const cfg = resolveGeminiConfig(profile.geminiApiKey);
@@ -242,7 +261,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
     '/api/v1/customer-orders/extract',
     {
       bodyLimit: 25 * 1024 * 1024,
-      preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_CREATE')],
+      preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_CREATE'), customerPoExtractLimiter],
     },
     async (request, reply) => {
       const parsed = extractCustomerPoSchema.safeParse(request.body);
@@ -317,7 +336,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // List verified & draft Customer Orders
   app.get(
     '/api/v1/customer-orders',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_READ')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_READ')] },
     async (request, reply) => {
       const { status, customerId, q } = request.query as {
         status?: string;
@@ -377,7 +396,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // Get single Customer Order details
   app.get(
     '/api/v1/customer-orders/:id',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_READ')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_READ')] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const order = await prisma.customerOrder.findUnique({
@@ -411,7 +430,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // Serve original uploaded PDF/Image bytes securely from PostgreSQL
   app.get(
     '/api/v1/customer-orders/:id/file',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_READ')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_READ')] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const order = await prisma.customerOrder.findUnique({
@@ -427,8 +446,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
         return reply.status(404).send({ error: 'Source PO file not attached to this order' });
       }
       const { fileName, mimeType, fileData } = order.sourceFile;
-      reply.header('Content-Type', mimeType || 'application/octet-stream');
-      reply.header('Content-Disposition', `inline; filename="${fileName.replace(/["\r\n]/g, '')}"`);
+      applySafeFileHeaders(reply, fileName, mimeType, true);
       return reply.send(Buffer.from(fileData));
     }
   );
@@ -438,7 +456,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
     '/api/v1/customer-orders',
     {
       bodyLimit: 25 * 1024 * 1024,
-      preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_CREATE')],
+      preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_CREATE')],
     },
     async (request, reply) => {
       const parsed = createCustomerOrderSchema.safeParse(request.body);
@@ -740,7 +758,7 @@ export async function customerOrderRoutes(app: FastifyInstance) {
   // Verify / confirm / edit Customer Order (e.g., DRAFT_REVIEW -> CONFIRMED or update linked items)
   app.patch(
     '/api/v1/customer-orders/:id',
-    { preHandler: [app.authenticate, requirePermission('CUSTOMER_PO_CREATE')] },
+    { preHandler: [app.authenticate, requireModule(CUSTOMER_PO_MODULES), requirePermission('CUSTOMER_PO_CREATE')] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const parsed = updateCustomerOrderSchema.safeParse(request.body);

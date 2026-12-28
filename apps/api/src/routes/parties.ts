@@ -1,14 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import {
+  canUserViewRates,
   createLinerSpecSchema,
   createPartySchema,
   partyRoleSchema,
   updatePartySchema,
   upsertVendorRateSchema,
+  valuationTypeSchema,
   vendorCategoryCodeSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { computeItemValuationsBatch } from '../lib/itemValuation.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
 function normalizeSuppliedCategories(roles: readonly string[], codes?: readonly string[]): string[] {
@@ -22,10 +25,12 @@ export async function partyRoutes(app: FastifyInstance) {
     '/api/v1/parties',
     { preHandler: [app.authenticate, requirePermission('PARTY_READ')] },
     async (request, reply) => {
-      const { role, categoryCode, q } = request.query as {
+      const { role, categoryCode, q, valuationType, valuationFromDate } = request.query as {
         role?: 'VENDOR' | 'MANUFACTURER' | 'CUSTOMER' | 'JOBWORKER' | 'TRANSPORTER';
         categoryCode?: string;
         q?: string;
+        valuationType?: string;
+        valuationFromDate?: string;
       };
       const validRole = role ? partyRoleSchema.safeParse(role) : null;
       if (role && !validRole?.success) {
@@ -63,6 +68,30 @@ export async function partyRoutes(app: FastifyInstance) {
         },
         orderBy: { name: 'asc' },
       });
+
+      const allowRates = canUserViewRates(request.user);
+      if (allowRates) {
+        const rateItemIds = parties.flatMap((p) => p.vendorRates.map((vr) => vr.itemId));
+        if (rateItemIds.length > 0) {
+          const parsedValType = valuationType ? valuationTypeSchema.safeParse(valuationType) : null;
+          const valMap = await computeItemValuationsBatch(prisma, rateItemIds, {
+            valuationType: parsedValType?.success ? parsedValType.data : 'LATEST_PURCHASE_PRICE',
+            fromDate:
+              valuationFromDate && /^\d{4}-\d{2}-\d{2}$/.test(valuationFromDate)
+                ? valuationFromDate
+                : undefined,
+          });
+          const enrichedParties = parties.map((p) => ({
+            ...p,
+            vendorRates: p.vendorRates.map((vr) => ({
+              ...vr,
+              valuation: valMap.get(vr.itemId) ?? null,
+              valuationRate: valMap.get(vr.itemId)?.selectedRate ?? null,
+            })),
+          }));
+          return replyWithRateMask(reply, request.user, { parties: enrichedParties });
+        }
+      }
 
       return replyWithRateMask(reply, request.user, { parties });
     }
@@ -292,7 +321,7 @@ export async function partyRoutes(app: FastifyInstance) {
 
   app.post(
     '/api/v1/parties/:id/rates',
-    { preHandler: [app.authenticate, requirePermission('VIEW_RATES')] },
+    { preHandler: [app.authenticate, requirePermission('PARTY_EDIT'), requirePermission('VIEW_RATES')] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const parsed = upsertVendorRateSchema.safeParse(request.body);

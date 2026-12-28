@@ -4,6 +4,7 @@ import {
   KEY_CATEGORIES,
   buildStockReportCsvRows,
   type DepartmentCode,
+  type ValuationType,
 } from '@jps/shared';
 import {
   ArrowDownLeft,
@@ -21,9 +22,15 @@ import {
 } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpBanner, ErpSelect, erpControlClass } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 import { getCategoryUnitMeta } from './erp/PlasticFilmRollsEditor';
 import { RollsDetailsTooltip, type RollTooltipEntry } from './erp/RollsDetailsTooltip';
+import {
+  ItemValuationCell,
+  ValuationTypeSelector,
+  getDefaultValuationFromDate,
+} from './erp/ItemValuationKit';
 
 type PeriodType = 'DAILY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 type YearMode = 'CALENDAR' | 'FY';
@@ -58,6 +65,8 @@ interface StockReportItemRow {
   closingRolls?: RollTooltipEntry[];
   txnCount: number;
   avgRatePerKg: number | null;
+  valuationRate?: number | null;
+  valuationSource?: string | null;
   closingValueInr: number | null;
 }
 
@@ -212,6 +221,8 @@ export function StockReportsView({ user }: { user: SessionUser }) {
   const [categoryCode, setCategoryCode] = useState('ALL');
   const [group, setGroup] = useState('ALL');
   const [scope, setScope] = useState<ScopeMode>('WITH_STOCK_OR_ACTIVITY');
+  const [valuationType, setValuationType] = useState<ValuationType>('LATEST_PURCHASE_PRICE');
+  const [valuationFromDate, setValuationFromDate] = useState<string>(() => getDefaultValuationFromDate());
   const [search, setSearch] = useState('');
   const [subTab, setSubTab] = useState<ReportSubTab>('items');
   const [showKpis, setShowKpis] = useState(true);
@@ -263,6 +274,12 @@ export function StockReportsView({ user }: { user: SessionUser }) {
       if (cat !== 'ALL') qs.set('categoryCode', cat);
       if (grp !== 'ALL') qs.set('group', grp);
       if (qStr) qs.set('q', qStr);
+      if (user.effectiveCanViewRates) {
+        qs.set('valuationType', valuationType);
+        if (valuationType === 'FROM_DATE_AVG' && valuationFromDate) {
+          qs.set('valuationFromDate', valuationFromDate);
+        }
+      }
 
       const res = await apiFetch<StockReportResponse>(`/api/v1/inventory/reports?${qs.toString()}`);
       setReport(res);
@@ -275,7 +292,7 @@ export function StockReportsView({ user }: { user: SessionUser }) {
 
   useEffect(() => {
     void loadReport();
-  }, [periodType, date, month, year, yearMode, fromDate, toDate, scope, categoryCode, group]);
+  }, [periodType, date, month, year, yearMode, fromDate, toDate, scope, categoryCode, group, valuationType, valuationFromDate]);
 
   const rows = report?.rows ?? [];
   const timelineRows = useMemo(() => {
@@ -297,6 +314,126 @@ export function StockReportsView({ user }: { user: SessionUser }) {
   const totalInKg = (report?.summary.totalInwardKg ?? 0) + (report?.summary.totalProductionInKg ?? 0);
   const totalOutKg =
     (report?.summary.totalOutwardKg ?? 0) + (report?.summary.totalProductionConsumeKg ?? 0);
+
+  function handleExportExcel() {
+    if (!report) return;
+    const includeRates = user.effectiveCanViewRates && report.summary.totalClosingValueInr !== null;
+    downloadExcelWorkbook({
+      fileName: `JPS_Stock_Report_${report.period.periodType}_${report.period.startDate}_to_${report.period.endDate}.xlsx`,
+      sheets: [
+        {
+          name: 'Item Statement',
+          title: `JPS Cloud ERP — ${report.period.label}`,
+          subtitle: `Period: ${report.period.startDate} to ${report.period.endDate} · Items: ${report.rows.length}${includeRates ? ` · Valuation: ${valuationType}` : ''}`,
+          headers: [
+            'S/N',
+            'SKU Code',
+            'Item / Spec',
+            'Category',
+            'Opening (kg)',
+            'Inward + (kg)',
+            'Bal Return + (kg)',
+            'Outward - (kg)',
+            'Prod Use - (kg)',
+            'Closing (kg)',
+            'Closing Nos',
+            'Closing Mtr',
+            ...(includeRates ? [`Rate (${valuationType})`, 'Est. Value (INR)'] : []),
+          ],
+          rows: report.rows.map((r, idx) => [
+            idx + 1,
+            r.skuCode,
+            r.displayName,
+            r.categoryName,
+            r.openingKg,
+            r.inwardKg,
+            r.productionInKg,
+            r.outwardKg,
+            r.productionConsumeKg,
+            r.closingKg,
+            r.closingNos,
+            r.closingMtr,
+            ...(includeRates ? [r.valuationRate ?? r.avgRatePerKg, r.closingValueInr] : []),
+          ]),
+          totalsRow: [
+            '',
+            '',
+            'TOTAL',
+            `${report.summary.itemCount} items`,
+            report.summary.totalOpeningKg,
+            report.summary.totalInwardKg,
+            report.summary.totalProductionInKg,
+            report.summary.totalOutwardKg,
+            report.summary.totalProductionConsumeKg,
+            report.summary.totalClosingKg,
+            report.summary.totalClosingNos,
+            report.summary.totalClosingMtr,
+            ...(includeRates ? ['', report.summary.totalClosingValueInr] : []),
+          ],
+        },
+        {
+          name: report.timelineUnit === 'MONTH' ? 'Monthly Timeline' : 'Daily Timeline',
+          title: `JPS Cloud ERP — Progressive Stock Timeline (${report.period.label})`,
+          headers: ['Period', 'Label', 'Opening (kg)', 'Inward +', 'Bal Return +', 'Outward -', 'Prod Use -', 'Closing (kg)', 'Entries'],
+          rows: report.timeline.map((b) => [
+            b.bucket,
+            b.label,
+            b.openingKg,
+            b.inwardKg,
+            b.productionInKg,
+            b.outwardKg,
+            b.productionConsumeKg,
+            b.closingKg,
+            b.txnCount,
+          ]),
+        },
+        {
+          name: 'Category Summary',
+          title: 'JPS Cloud ERP — 21 KEY Category Rollup',
+          headers: [
+            'KEY',
+            'Category',
+            'Group',
+            'Items',
+            'Opening (kg)',
+            'Total In + (kg)',
+            'Total Out - (kg)',
+            'Closing (kg)',
+            ...(includeRates ? ['Est. Value (INR)'] : []),
+          ],
+          rows: report.categorySummary.map((c) => [
+            c.keyNumber,
+            c.categoryName,
+            c.categoryGroup,
+            c.itemCount,
+            c.openingKg,
+            Number((c.inwardKg + c.productionInKg).toFixed(3)),
+            Number((c.outwardKg + c.productionConsumeKg).toFixed(3)),
+            c.closingKg,
+            ...(includeRates ? [c.closingValueInr] : []),
+          ]),
+        },
+        {
+          name: 'Period Movements',
+          title: `JPS Cloud ERP — Period Stock Movements (${getExportDateStamp()})`,
+          headers: ['Date (IST)', 'Type', 'SKU', 'Item', 'Category', 'Roll / Lot', 'Challan / Ref', 'Dept / Vendor', 'Delta (kg)', 'Closing (kg)', 'By'],
+          rows: report.periodMovements.map((m) => [
+            m.istDate,
+            m.movementType,
+            m.skuCode,
+            m.displayName,
+            m.categoryName,
+            m.rollNo || '',
+            m.challanNo || m.jobName || '',
+            m.departmentCode ? DEPARTMENT_LABELS[m.departmentCode as DepartmentCode] || m.departmentCode : m.vendorName || '',
+            m.deltaNetKg,
+            m.closingNetKg,
+            m.createdByName || '',
+          ]),
+        },
+      ],
+    });
+  }
 
   function handleExportCsv() {
     if (!report) return;
@@ -589,13 +726,19 @@ export function StockReportsView({ user }: { user: SessionUser }) {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <ErpExcelButton
+              disabled={!report || rows.length === 0}
+              onClick={handleExportExcel}
+              label="Export Excel (.xlsx)"
+              title="Export multi-sheet Excel workbook (Item Statement, Timeline, Category Summary & Movements)"
+            />
             <button
               type="button"
               disabled={!report || rows.length === 0}
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 disabled:opacity-40 text-slate-700 text-[11px] font-semibold cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" /> Export Excel / CSV
+              <Download className="w-3.5 h-3.5" /> CSV
             </button>
             <button
               type="button"
@@ -676,6 +819,14 @@ export function StockReportsView({ user }: { user: SessionUser }) {
             >
               Apply
             </button>
+            {user.effectiveCanViewRates && (
+              <ValuationTypeSelector
+                valuationType={valuationType}
+                onChangeType={setValuationType}
+                fromDate={valuationFromDate}
+                onChangeFromDate={setValuationFromDate}
+              />
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -847,20 +998,23 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                 <th className="py-2 px-2.5 font-semibold text-right text-blue-700">Closing</th>
                 <th className="py-2 px-2.5 font-semibold text-right">Rolls / Drums &amp; Mtr</th>
                 {user.effectiveCanViewRates && (
-                  <th className="py-2 px-2.5 font-semibold text-right">Est. Value</th>
+                  <>
+                    <th className="py-2 px-2.5 font-semibold text-right">Rate (Valuation)</th>
+                    <th className="py-2 px-2.5 font-semibold text-right">Est. Value</th>
+                  </>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-10 text-center text-slate-400">
+                  <td colSpan={11} className="py-10 text-center text-slate-400">
                     Generating stock report...
                   </td>
                 </tr>
               ) : itemsPagination.pagedItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-10 text-center text-slate-400">
+                  <td colSpan={11} className="py-10 text-center text-slate-400">
                     No matching stock records found for this period &amp; filter.
                   </td>
                 </tr>
@@ -993,9 +1147,24 @@ export function StockReportsView({ user }: { user: SessionUser }) {
                       />
                     </td>
                     {user.effectiveCanViewRates && (
-                      <td className="py-1.5 px-2.5 text-right font-mono text-slate-700 whitespace-nowrap tabular-nums">
-                        {r.closingValueInr != null ? `₹${fmtInr(r.closingValueInr)}` : '—'}
-                      </td>
+                      <>
+                        <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                          <ItemValuationCell
+                            itemId={r.itemId}
+                            itemName={r.displayName}
+                            uom={r.baseUom}
+                            valuationType={valuationType}
+                            fromDate={valuationFromDate}
+                            rate={r.valuationRate ?? r.avgRatePerKg}
+                            source={r.valuationSource ?? null}
+                            canEditMarketPrice={user.tier === 'TIER_1' || user.tier === 'TIER_2'}
+                            onMarketPriceSaved={() => void loadReport()}
+                          />
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono text-slate-700 whitespace-nowrap tabular-nums">
+                          {r.closingValueInr != null ? `₹${fmtInr(r.closingValueInr)}` : '—'}
+                        </td>
+                      </>
                     )}
                   </tr>
                   );

@@ -9,6 +9,7 @@ import {
   matchesCategorySubType,
   matchesInkCompany,
   type DepartmentCode,
+  type ValuationType,
 } from '@jps/shared';
 import {
   ArrowDownLeft,
@@ -34,7 +35,8 @@ import {
   ErpSelect,
   erpControlClass,
 } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 import {
   calcFilmRollMtr,
   getCategoryUnitMeta,
@@ -43,6 +45,11 @@ import {
   type FilmRollDraft,
 } from './erp/PlasticFilmRollsEditor';
 import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
+import {
+  ItemValuationCell,
+  ValuationTypeSelector,
+  getDefaultValuationFromDate,
+} from './erp/ItemValuationKit';
 import {
   AiVendorDocsModal,
   AiVendorInwardModal,
@@ -137,6 +144,8 @@ interface StockSummaryRow {
   currentNos: number;
   activeUnits: number;
   lowStock: boolean;
+  valuationRate?: number | null;
+  valuation?: { selectedSource?: string | null; selectedRate?: number | null } | null;
 }
 
 interface StockUnitRow {
@@ -154,6 +163,8 @@ interface StockUnitRow {
   remainingNos: number;
   status: 'IN_STOCK' | 'PARTIAL' | 'CONSUMED' | 'REJECTED';
   ratePerKg: string | null;
+  valuationRate?: number | null;
+  valuation?: { selectedSource?: string | null; selectedRate?: number | null } | null;
   item: {
     id: string;
     skuCode: string;
@@ -272,6 +283,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [stockSubType, setStockSubType] = useState('ALL');
   const [search, setSearch] = useState('');
   const [onlyWithStock, setOnlyWithStock] = useState(true);
+  const [valuationType, setValuationType] = useState<ValuationType>('LATEST_PURCHASE_PRICE');
+  const [valuationFromDate, setValuationFromDate] = useState<string>(() => getDefaultValuationFromDate());
 
   const [stockRows, setStockRows] = useState<StockSummaryRow[]>([]);
   const [units, setUnits] = useState<StockUnitRow[]>([]);
@@ -363,6 +376,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const canInward = hasPermission(user, 'INWARD_CREATE');
   const canOutward = hasPermission(user, 'OUTWARD_CREATE');
   const canDeleteLedger = hasPermission(user, 'STOCK_ADJUST');
+  const canEditMarketPrice = hasPermission(user, 'MASTER_EDIT');
 
   interface GroupedActiveStockRow {
     itemId: string;
@@ -377,6 +391,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     challans: Array<{ label: string; isReturn: boolean }>;
     poDesc: { poNumber?: string | null; desc: string } | null;
     rates: string[];
+    valuationRate: number | null;
+    valuationSource: string | null;
     statuses: Set<StockUnitRow['status']>;
   }
 
@@ -400,6 +416,8 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           challans: [],
           poDesc: null,
           rates: [],
+          valuationRate: u.valuationRate ?? u.valuation?.selectedRate ?? null,
+          valuationSource: u.valuation?.selectedSource ?? null,
           statuses: new Set(),
         };
         map.set(u.item.id, g);
@@ -427,6 +445,10 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
         g.poDesc = { poNumber: receipt.po?.poNumber, desc: receipt.poItem.descriptionOverride };
       }
       if (u.ratePerKg && !g.rates.includes(u.ratePerKg)) g.rates.push(u.ratePerKg);
+      if (g.valuationRate == null && (u.valuationRate != null || u.valuation?.selectedRate != null)) {
+        g.valuationRate = u.valuationRate ?? u.valuation?.selectedRate ?? null;
+        g.valuationSource = u.valuation?.selectedSource ?? null;
+      }
       g.statuses.add(u.status);
     }
     return Array.from(map.values()).map((g) => ({
@@ -553,12 +575,24 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       qs.set('categoryCode', activeCat);
       if (search.trim()) qs.set('q', search.trim());
       if (onlyWithStock) qs.set('onlyWithStock', 'true');
+      const unitQs = new URLSearchParams({
+        status: 'ACTIVE',
+        limit: '1000',
+        categoryCode: activeCat,
+      });
+      if (search.trim()) unitQs.set('q', search.trim());
+      if (user.effectiveCanViewRates) {
+        qs.set('valuationType', valuationType);
+        unitQs.set('valuationType', valuationType);
+        if (valuationType === 'FROM_DATE_AVG' && valuationFromDate) {
+          qs.set('valuationFromDate', valuationFromDate);
+          unitQs.set('valuationFromDate', valuationFromDate);
+        }
+      }
 
       const [stockRes, unitRes] = await Promise.all([
         apiFetch<{ stock: StockSummaryRow[] }>(`/api/v1/inventory/stock?${qs.toString()}`),
-        apiFetch<{ units: StockUnitRow[] }>(
-          `/api/v1/inventory/units?status=ACTIVE&limit=1000&categoryCode=${activeCat}${search.trim() ? `&q=${encodeURIComponent(search.trim())}` : ''}`
-        ),
+        apiFetch<{ units: StockUnitRow[] }>(`/api/v1/inventory/units?${unitQs.toString()}`),
       ]);
       setStockRows(stockRes.stock);
       setUnits(unitRes.units);
@@ -701,7 +735,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
       } else if (subTab === 'ledger') {
         loadLedger();
       }
-  }, [subTab, stockCatCode, onlyWithStock, ledgerCatCode, ledgerType, ledgerDateFrom, ledgerDateTo]);
+    }, [subTab, stockCatCode, onlyWithStock, ledgerCatCode, ledgerType, ledgerDateFrom, ledgerDateTo, valuationType, valuationFromDate]);
 
   async function loadReturnableUnits() {
     try {
@@ -1806,6 +1840,101 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               >
                 Filter
               </button>
+              {user.effectiveCanViewRates && stockCatCode && (
+                <ValuationTypeSelector
+                  compact
+                  valuationType={valuationType}
+                  onChangeType={setValuationType}
+                  fromDate={valuationFromDate}
+                  onChangeFromDate={setValuationFromDate}
+                />
+              )}
+              {stockCatCode && (
+                <ErpExcelButton
+                  compact
+                  disabled={stockMode === 'units' ? groupedActiveStock.length === 0 : filteredMatrixRows.length === 0}
+                  onClick={() => {
+                    const showRates = user.effectiveCanViewRates;
+                    if (stockMode === 'units') {
+                      downloadExcelWorkbook({
+                        fileName: `JPS_Live_Stock_Units_${stockCatCode}_${getExportDateStamp()}.xlsx`,
+                        sheets: [
+                          {
+                            name: 'Active Stock Rolls',
+                            title: `JPS Cloud ERP — Live Store Stock (${stockCatCode})`,
+                            subtitle: `Exported: ${getExportDateStamp()} · Grouped Items: ${groupedActiveStock.length}${showRates ? ` · Valuation: ${valuationType}` : ''}`,
+                            headers: [
+                              'S/N',
+                              'SKU Code',
+                              'Item Name',
+                              'Category',
+                              'Roll Count',
+                              'Roll Nos',
+                              'Vendor / Source',
+                              'Remaining Net (kg)',
+                              'Remaining Mtr',
+                              'Remaining Nos',
+                              ...(showRates ? [`Valuation (${valuationType})`, 'Last Lot Rate'] : []),
+                              'Status',
+                            ],
+                            rows: groupedActiveStock.map((g, i) => [
+                              i + 1,
+                              g.item.skuCode,
+                              g.item.displayName,
+                              g.item.category.name,
+                              g.units.length,
+                              g.units.map((u) => u.rollNo).join(', '),
+                              g.sources.join(', '),
+                              g.totalNetKg,
+                              g.totalMtr,
+                              g.totalNos,
+                              ...(showRates ? [g.valuationRate, g.rates[0] ? Number(g.rates[0]) : null] : []),
+                              g.statuses.size === 1 ? Array.from(g.statuses)[0] : 'PARTIAL',
+                            ]),
+                          },
+                        ],
+                      });
+                    } else {
+                      downloadExcelWorkbook({
+                        fileName: `JPS_Stock_Summary_${stockCatCode}_${getExportDateStamp()}.xlsx`,
+                        sheets: [
+                          {
+                            name: 'Stock Summary',
+                            title: `JPS Cloud ERP — Store Stock Summary (${stockCatCode})`,
+                            subtitle: `Exported: ${getExportDateStamp()} · Items: ${filteredMatrixRows.length}${showRates ? ` · Valuation: ${valuationType}` : ''}`,
+                            headers: [
+                              'S/N',
+                              'SKU Code',
+                              'Item Name',
+                              'Category',
+                              'Opening (kg)',
+                              '+ Inward (kg)',
+                              '+ Return (kg)',
+                              '- Outward (kg)',
+                              'Closing Net (kg)',
+                              'Active Rolls',
+                              ...(showRates ? [`Valuation (${valuationType})`] : []),
+                            ],
+                            rows: filteredMatrixRows.map((r, i) => [
+                              i + 1,
+                              r.skuCode,
+                              r.displayName,
+                              r.categoryName,
+                              r.openingNetKg,
+                              r.inwardNetKg,
+                              r.returnNetKg ?? 0,
+                              r.outwardNetKg,
+                              r.currentNetKg,
+                              r.activeUnits,
+                              ...(showRates ? [r.valuationRate ?? r.valuation?.selectedRate ?? null] : []),
+                            ]),
+                          },
+                        ],
+                      });
+                    }
+                  }}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => setAiDocsOpen(true)}
@@ -1963,12 +2092,18 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                             />
                           </td>
                           {user.effectiveCanViewRates && (
-                            <td className="py-2.5 px-3 text-right font-mono text-xs">
-                              {g.rates.length === 0
-                                ? '—'
-                                : g.rates.length === 1
-                                  ? `₹${g.rates[0]}`
-                                  : `₹${g.rates[0]} (+${g.rates.length - 1})`}
+                            <td className="py-2.5 px-3 text-right">
+                              <ItemValuationCell
+                                itemId={g.itemId}
+                                itemName={g.item.displayName}
+                                uom="KG"
+                                valuationType={valuationType}
+                                fromDate={valuationFromDate}
+                                rate={g.valuationRate ?? (g.rates[0] ? Number(g.rates[0]) : null)}
+                                source={g.valuationSource}
+                                canEditMarketPrice={canEditMarketPrice}
+                                onMarketPriceSaved={() => void loadStockData()}
+                              />
                             </td>
                           )}
                           <td className="py-2.5 px-3">
@@ -2008,11 +2143,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     <th className="py-2.5 px-3 font-semibold text-right">- Outward (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Closing Net (kg)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Active Rolls</th>
+                    {user.effectiveCanViewRates && (
+                      <th className="py-2.5 px-3 font-semibold text-right">Valuation</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {matrixPagination.pagedItems.length === 0 ? (
-                    <tr><td colSpan={9} className="py-8 text-center text-slate-400">No items matching current filters.</td></tr>
+                    <tr><td colSpan={user.effectiveCanViewRates ? 10 : 9} className="py-8 text-center text-slate-400">No items matching current filters.</td></tr>
                   ) : (
                     matrixPagination.pagedItems.map((r) => (
                       <tr key={r.itemId} className="hover:bg-slate-50">
@@ -2057,6 +2195,21 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                           {r.currentNetKg.toLocaleString()} kg
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs">{r.activeUnits}</td>
+                        {user.effectiveCanViewRates && (
+                          <td className="py-2.5 px-3 text-right">
+                            <ItemValuationCell
+                              itemId={r.itemId}
+                              itemName={r.displayName}
+                              uom={r.baseUom}
+                              valuationType={valuationType}
+                              fromDate={valuationFromDate}
+                              rate={r.valuationRate ?? r.valuation?.selectedRate ?? null}
+                              source={r.valuation?.selectedSource ?? null}
+                              canEditMarketPrice={canEditMarketPrice}
+                              onMarketPriceSaved={() => void loadStockData()}
+                            />
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -3583,7 +3736,58 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       }}
                     />
                   ) : (
-                    <ErpTableCard pagination={ledgerPagination} itemLabel="ledger entries">
+                    <ErpTableCard
+                      pagination={ledgerPagination}
+                      itemLabel="ledger entries"
+                      header={
+                        <div className="px-4 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                          <span className="font-bold text-slate-800">Movement Ledger ({filteredLedger.length})</span>
+                          <ErpExcelButton
+                            compact
+                            disabled={filteredLedger.length === 0}
+                            onClick={() => {
+                              const showRates = user.effectiveCanViewRates;
+                              downloadExcelWorkbook({
+                                fileName: `JPS_Movement_Ledger_${ledgerCatCode}_${getExportDateStamp()}.xlsx`,
+                                sheets: [
+                                  {
+                                    name: 'Movement Ledger',
+                                    title: `JPS Cloud ERP — Stock Movement Ledger (${ledgerCatCode})`,
+                                    subtitle: `Exported: ${getExportDateStamp()} · Entries: ${filteredLedger.length}`,
+                                    headers: [
+                                      'Date',
+                                      'Type',
+                                      'SKU',
+                                      'Item',
+                                      'Roll No',
+                                      'Challan / Ref',
+                                      'Delta (kg)',
+                                      'Closing (kg)',
+                                      'Vendor / Dept / Job',
+                                      ...(showRates ? ['Rate (INR)'] : []),
+                                      'By',
+                                    ],
+                                    rows: filteredLedger.map((l) => [
+                                      l.entryDate.slice(0, 10),
+                                      l.movementType,
+                                      l.item.skuCode,
+                                      l.item.displayName,
+                                      l.stockUnit?.rollNo || '',
+                                      l.challanNo || '',
+                                      Number(l.deltaNetKg || 0),
+                                      Number(l.closingNetKg || 0),
+                                      [l.vendor?.name, l.departmentCode, l.jobName].filter(Boolean).join(' · '),
+                                      ...(showRates ? [l.ratePerKg != null ? Number(l.ratePerKg) : null] : []),
+                                      l.createdBy?.name || '',
+                                    ]),
+                                  },
+                                ],
+                              });
+                            }}
+                          />
+                        </div>
+                      }
+                    >
                       <table className="w-full text-left border-collapse text-xs sm:text-sm">
                         <thead className={ERP_STICKY_THEAD_CLS}>
                           <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">

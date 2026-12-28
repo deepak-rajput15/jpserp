@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Prisma } from '@prisma/client';
 import {
   canUserViewRates,
   createBagConversionSchema,
@@ -148,20 +149,48 @@ export async function dispatchRoutes(app: FastifyInstance) {
         d.inputs.reduce((s, r) => s + r.consumeKg, 0).toFixed(3)
       );
 
+      const inputIds = d.inputs.map((i) => i.stockUnitId);
+      if (new Set(inputIds).size !== inputIds.length) {
+        return reply.status(400).send({ error: 'Duplicate roll selected in conversion inputs.' });
+      }
+
       const txResult = await prisma.$transaction(async (tx) => {
+        const sortedInputIds = [...inputIds].sort();
+        const lockedInputs = await tx.$queryRaw<
+          Array<{
+            id: string;
+            roll_no: string;
+            item_id: string;
+            remaining_net_kg: string;
+            remaining_mtr: string;
+            remaining_nos: number;
+            status: string;
+          }>
+        >`
+          SELECT id, roll_no, item_id, remaining_net_kg::text, remaining_mtr::text, remaining_nos, status::text
+          FROM stock_units
+          WHERE id IN (${Prisma.join(sortedInputIds)})
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+        const inputMap = new Map(lockedInputs.map((r) => [r.id, r]));
+
         for (const inp of d.inputs) {
-          const unit = await tx.stockUnit.findUnique({ where: { id: inp.stockUnitId } });
+          const unit = inputMap.get(inp.stockUnitId);
           if (!unit) return { errorStatus: 404, errorMsg: 'Input roll/lot not found' };
-          const avail = Number(unit.remainingNetKg);
+          if (unit.status === 'CONSUMED' || unit.status === 'REJECTED') {
+            return { errorStatus: 409, errorMsg: `Input roll ${unit.roll_no} is already ${unit.status}` };
+          }
+          const avail = Number(unit.remaining_net_kg);
           if (avail < inp.consumeKg) {
             return {
-              errorStatus: 400,
-              errorMsg: `Insufficient stock in ${unit.rollNo}: available ${avail} kg`,
+              errorStatus: 409,
+              errorMsg: `Insufficient stock in ${unit.roll_no}: available ${avail} kg`,
             };
           }
           const remKg = Number((avail - inp.consumeKg).toFixed(3));
-          const remMtr = Math.max(0, Number((Number(unit.remainingMtr) - inp.consumeMtr).toFixed(2)));
-          const remNos = Math.max(0, unit.remainingNos - inp.consumeNos);
+          const remMtr = Math.max(0, Number((Number(unit.remaining_mtr) - inp.consumeMtr).toFixed(2)));
+          const remNos = Math.max(0, Number(unit.remaining_nos) - inp.consumeNos);
 
           await tx.stockUnit.update({
             where: { id: unit.id },
@@ -177,7 +206,7 @@ export async function dispatchRoutes(app: FastifyInstance) {
             data: {
               movementType: 'PRODUCTION_CONSUME',
               entryDate: runDate,
-              itemId: unit.itemId,
+              itemId: unit.item_id,
               stockUnitId: unit.id,
               departmentCode: d.stage === 'CUTTING' || d.stage === 'STITCHING_LINER' ? 'CUTTING_STITCHING' : 'DISPATCH',
               jobName: d.jobName,
@@ -434,7 +463,31 @@ export async function dispatchRoutes(app: FastifyInstance) {
         .filter(Boolean)
         .join(', ');
 
+      const requestedUnitIds = d.items.map((l) => l.stockUnitId);
+      if (new Set(requestedUnitIds).size !== requestedUnitIds.length) {
+        return reply.status(400).send({ error: 'Duplicate Bag Lot / Bale selected in dispatch challan.' });
+      }
+
       const txResult = await prisma.$transaction(async (tx) => {
+        const sortedUnitIds = [...requestedUnitIds].sort();
+        const lockedUnits = await tx.$queryRaw<
+          Array<{
+            id: string;
+            roll_no: string;
+            item_id: string;
+            remaining_net_kg: string;
+            remaining_nos: number;
+            status: string;
+          }>
+        >`
+          SELECT id, roll_no, item_id, remaining_net_kg::text, remaining_nos, status::text
+          FROM stock_units
+          WHERE id IN (${Prisma.join(sortedUnitIds)})
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+        const unitMap = new Map(lockedUnits.map((r) => [r.id, r]));
+
         const lineCreates: Array<{
           sNo: number;
           stockUnitId: string;
@@ -451,25 +504,31 @@ export async function dispatchRoutes(app: FastifyInstance) {
 
         for (let idx = 0; idx < d.items.length; idx++) {
           const line = d.items[idx];
-          const unit = await tx.stockUnit.findUnique({ where: { id: line.stockUnitId } });
+          const unit = unitMap.get(line.stockUnitId);
           if (!unit) {
             return { errorStatus: 404, errorMsg: `Bag Lot / Bale not found on line ${idx + 1}` };
           }
-          if (unit.remainingNos < line.qtyPcs) {
+          if (unit.status === 'CONSUMED' || unit.status === 'REJECTED') {
             return {
-              errorStatus: 400,
-              errorMsg: `Insufficient PCS in ${unit.rollNo}: available ${unit.remainingNos} PCS`,
+              errorStatus: 409,
+              errorMsg: `Bag Lot / Bale ${unit.roll_no} is already ${unit.status}`,
             };
           }
-          if (Number(unit.remainingNetKg) < line.netKg) {
+          if (Number(unit.remaining_nos) < line.qtyPcs) {
             return {
-              errorStatus: 400,
-              errorMsg: `Insufficient Kg in ${unit.rollNo}: available ${Number(unit.remainingNetKg)} kg`,
+              errorStatus: 409,
+              errorMsg: `Insufficient PCS in ${unit.roll_no}: available ${unit.remaining_nos} PCS`,
+            };
+          }
+          if (Number(unit.remaining_net_kg) < line.netKg) {
+            return {
+              errorStatus: 409,
+              errorMsg: `Insufficient Kg in ${unit.roll_no}: available ${Number(unit.remaining_net_kg)} kg`,
             };
           }
 
-          const remNos = unit.remainingNos - line.qtyPcs;
-          const remKg = Number((Number(unit.remainingNetKg) - line.netKg).toFixed(3));
+          const remNos = Number(unit.remaining_nos) - line.qtyPcs;
+          const remKg = Number((Number(unit.remaining_net_kg) - line.netKg).toFixed(3));
           const isConsumed = remNos <= 0 || remKg <= 0.05;
 
           await tx.stockUnit.update({
@@ -485,7 +544,7 @@ export async function dispatchRoutes(app: FastifyInstance) {
             data: {
               movementType: 'OUTWARD_ISSUE',
               entryDate: dispatchDate,
-              itemId: unit.itemId,
+              itemId: unit.item_id,
               stockUnitId: unit.id,
               vendorId: customer.id,
               departmentCode: 'DISPATCH',
@@ -507,7 +566,7 @@ export async function dispatchRoutes(app: FastifyInstance) {
           lineCreates.push({
             sNo: idx + 1,
             stockUnitId: unit.id,
-            itemId: unit.itemId,
+            itemId: unit.item_id,
             qtyPcs: line.qtyPcs,
             qtyBales: line.qtyBales,
             netKg: line.netKg,
@@ -546,26 +605,35 @@ export async function dispatchRoutes(app: FastifyInstance) {
           },
         });
 
-        // Sync CustomerOrderItem dispatchedPcs & CustomerOrder status when linked
+        // Sync CustomerOrderItem dispatchedPcs & CustomerOrder status atomically when linked
         if (d.customerOrderId) {
+          const lockedOrderItems = await tx.$queryRaw<
+            Array<{ id: string; item_id: string | null; s_no: number; total_pcs: number; dispatched_pcs: number }>
+          >`
+            SELECT id, item_id, s_no, total_pcs, dispatched_pcs
+            FROM customer_order_items
+            WHERE order_id = ${d.customerOrderId}
+            ORDER BY s_no ASC
+            FOR UPDATE
+          `;
           const order = await tx.customerOrder.findUnique({
             where: { id: d.customerOrderId },
-            include: { items: { orderBy: { sNo: 'asc' } } },
+            select: { id: true, poNumber: true, status: true },
           });
           if (order) {
             const nextDispatched = new Map<string, number>();
-            for (const oi of order.items) {
-              nextDispatched.set(oi.id, oi.dispatchedPcs);
+            for (const oi of lockedOrderItems) {
+              nextDispatched.set(oi.id, Number(oi.dispatched_pcs));
             }
 
             for (const line of lineCreates) {
-              const matching = order.items.filter((oi) => oi.itemId === line.itemId);
+              const matching = lockedOrderItems.filter((oi) => oi.item_id === line.itemId);
               if (matching.length === 0) continue;
               let remainingToAllocate = line.qtyPcs;
               for (const oi of matching) {
                 if (remainingToAllocate <= 0) break;
                 const current = nextDispatched.get(oi.id) ?? 0;
-                const openNeed = Math.max(0, oi.totalPcs - current);
+                const openNeed = Math.max(0, Number(oi.total_pcs) - current);
                 if (openNeed > 0) {
                   const take = Math.min(openNeed, remainingToAllocate);
                   nextDispatched.set(oi.id, current + take);
@@ -573,14 +641,15 @@ export async function dispatchRoutes(app: FastifyInstance) {
                 }
               }
               if (remainingToAllocate > 0) {
-                const lastOi = matching[matching.length - 1];
-                nextDispatched.set(lastOi.id, (nextDispatched.get(lastOi.id) ?? 0) + remainingToAllocate);
+                throw new Error(
+                  `OVER_DISPATCH:${order.poNumber}:${line.qtyPcs}:${remainingToAllocate}`
+                );
               }
             }
 
-            for (const oi of order.items) {
-              const updatedVal = nextDispatched.get(oi.id) ?? oi.dispatchedPcs;
-              if (updatedVal !== oi.dispatchedPcs) {
+            for (const oi of lockedOrderItems) {
+              const updatedVal = nextDispatched.get(oi.id) ?? Number(oi.dispatched_pcs);
+              if (updatedVal !== Number(oi.dispatched_pcs)) {
                 await tx.customerOrderItem.update({
                   where: { id: oi.id },
                   data: { dispatchedPcs: updatedVal },
@@ -588,10 +657,10 @@ export async function dispatchRoutes(app: FastifyInstance) {
               }
             }
 
-            const hasItems = order.items.length > 0;
-            const anyDispatched = order.items.some((oi) => (nextDispatched.get(oi.id) ?? 0) > 0);
+            const hasItems = lockedOrderItems.length > 0;
+            const anyDispatched = lockedOrderItems.some((oi) => (nextDispatched.get(oi.id) ?? 0) > 0);
             const allCompleted =
-              hasItems && order.items.every((oi) => (nextDispatched.get(oi.id) ?? 0) >= oi.totalPcs);
+              hasItems && lockedOrderItems.every((oi) => (nextDispatched.get(oi.id) ?? 0) >= Number(oi.total_pcs));
 
             const nextStatus = allCompleted
               ? 'COMPLETED'
@@ -609,6 +678,16 @@ export async function dispatchRoutes(app: FastifyInstance) {
         }
 
         return { challan };
+      }).catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.startsWith('OVER_DISPATCH:')) {
+          const [, poNo, reqPcs, excess] = msg.split(':');
+          return {
+            errorStatus: 409,
+            errorMsg: `Over-dispatch blocked on PO ${poNo}: ${reqPcs} PCS exceeds open order balance by ${excess} PCS.`,
+          };
+        }
+        throw err;
       });
 
       if ('errorStatus' in txResult) {

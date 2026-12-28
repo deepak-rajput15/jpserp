@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, FileSpreadsheet } from 'lucide-react';
 import { ErpSelect } from './ErpFormKit';
 
 export const ERP_THEAD_TR_CLS = 'bg-slate-50 border-b border-slate-200 text-xs text-slate-500';
@@ -189,6 +189,35 @@ export function ErpPagination<T>({
         </button>
       </div>
     </div>
+  );
+}
+
+export function ErpExcelButton({
+  onClick,
+  disabled = false,
+  label = 'Export Excel',
+  compact = false,
+  title = 'Export full filtered listing to Excel (.xlsx)',
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  label?: string;
+  compact?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-600 hover:text-white hover:border-emerald-600 text-emerald-800 font-semibold transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer shrink-0 whitespace-nowrap ${
+        compact ? 'h-7 px-2 text-[10px]' : 'h-8 px-2.5 text-[11px]'
+      }`}
+    >
+      <FileSpreadsheet className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+      <span>{label}</span>
+    </button>
   );
 }
 

@@ -41,9 +41,11 @@ import {
 import {
   ERP_STICKY_THEAD_CLS,
   ERP_THEAD_TR_CLS,
+  ErpExcelButton,
   ErpTableCard,
   usePagination,
 } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 import {
   BoppBagSpecForm,
   boppBagDraftFromSpec,
@@ -986,18 +988,18 @@ export function WipPlannerView({
   );
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-2.5">
+    <div className="h-full min-h-0 flex flex-col gap-2">
       <ErpBanner banner={banner} />
 
-      {/* Header Strip + 5 Sub-Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 shrink-0 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Header Strip + 5 Sub-Tabs (Single-line compact fit) */}
+      <div className="bg-white rounded-xl border border-slate-200 px-2.5 py-1.5 shrink-0 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 shadow-2xs">
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-1 min-w-0">
           {[
-            { id: 'flow' as WipTab, label: 'WIP ↔ FG Flow Map', icon: Layers },
-            { id: 'new_wip' as WipTab, label: 'NEW WIP Orders Matrix', icon: ClipboardCheck },
-            { id: 'fabric' as WipTab, label: 'FABRIC CONSOLIDATE', icon: Factory },
-            { id: 'bopp_summary' as WipTab, label: 'BOPP SUMMARY', icon: Film },
-            { id: 'bopp_schedule' as WipTab, label: 'BOPP ORDER SHEET', icon: CalendarClock },
+            { id: 'flow' as WipTab, label: 'WIP ↔ FG Flow', icon: Layers },
+            { id: 'new_wip' as WipTab, label: 'NEW WIP Matrix', icon: ClipboardCheck },
+            { id: 'fabric' as WipTab, label: 'Fabric Consol.', icon: Factory },
+            { id: 'bopp_summary' as WipTab, label: 'BOPP Summary', icon: Film },
+            { id: 'bopp_schedule' as WipTab, label: 'BOPP Sheet', icon: CalendarClock },
           ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -1006,45 +1008,205 @@ export function WipPlannerView({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer ${
                   active
                     ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/20'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3 h-3 shrink-0" />
                 {t.label}
               </button>
             );
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-1.5 text-[11px] shrink-0">
           {overview && (
-            <div className="hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-600">
+            <div className="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 whitespace-nowrap">
               <span>
-                PO Bal: <b className="text-slate-900">{fmt(overview.kpis.totalAutoOrderPcs)}</b>
+                PO: <b className="text-slate-900 tabular-nums">{fmt(overview.kpis.totalAutoOrderPcs)}</b>
               </span>
               <span className="text-slate-300">|</span>
               <span>
-                Effective Target: <b className="text-indigo-700">{fmt(overview.kpis.totalOrderBalPcs)}</b>
+                Target: <b className="text-indigo-700 tabular-nums">{fmt(overview.kpis.totalOrderBalPcs)}</b>
               </span>
               {(overview.kpis.manualOverrideBagCount > 0 || overview.kpis.manualOverrideFabCount > 0) && (
                 <>
                   <span className="text-slate-300">|</span>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
-                    {overview.kpis.manualOverrideBagCount + overview.kpis.manualOverrideFabCount} OVERRIDES
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[9px]">
+                    {overview.kpis.manualOverrideBagCount + overview.kpis.manualOverrideFabCount} OVR
                   </span>
                 </>
               )}
             </div>
           )}
+          <ErpExcelButton
+            compact
+            onClick={() => {
+              if (tab === 'flow' && overview) {
+                downloadExcelWorkbook({
+                  fileName: `JPS_WIP_FG_Overview_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'WIP FG Pairing',
+                      title: 'JPS Cloud ERP — WIP & FG Stage Pairing Overview',
+                      subtitle: `Exported: ${getExportDateStamp()} · PO Bal: ${overview.kpis.totalAutoOrderPcs} · Target: ${overview.kpis.totalOrderBalPcs}`,
+                      headers: ['Chain', 'WIP KEY', 'WIP Stage', 'WIP SKUs', 'WIP Units', 'WIP Kg', 'WIP Mtr', 'FG KEY', 'FG Stage', 'FG SKUs', 'FG Bales', 'Order Target PCS', 'Ready+WIP PCS', 'Pending Make PCS'],
+                      rows: overview.chains.map((p) => [
+                        p.chainCode,
+                        p.wipKeyNumber,
+                        p.wipLabel,
+                        p.wipStats.skuCount,
+                        p.wipStats.stockUnits,
+                        p.wipStats.netKg,
+                        p.wipStats.mtr,
+                        p.fgKeyNumber,
+                        p.fgLabel,
+                        p.fgStats.skuCount,
+                        p.fgStats.stockUnits,
+                        p.fgStats.orderBalPcs,
+                        p.fgStats.wipPlusReadyPcs,
+                        p.fgStats.pendingProducePcs,
+                      ]),
+                    },
+                    {
+                      name: 'Secondary Keys',
+                      title: 'JPS Cloud ERP — Secondary WIP/FG Keys',
+                      headers: ['KEY', 'Group', 'Label', 'Note', 'SKUs', 'Units', 'Weight (kg)', 'Mtr'],
+                      rows: overview.secondaryKeys.map((sk) => [
+                        sk.keyNumber,
+                        sk.group,
+                        sk.label,
+                        sk.note,
+                        sk.skuCount,
+                        sk.stockUnits,
+                        sk.netKg,
+                        sk.mtr,
+                      ]),
+                    },
+                  ],
+                });
+              } else if (tab === 'new_wip' && matrixData) {
+                downloadExcelWorkbook({
+                  fileName: `JPS_NEW_WIP_Matrix_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'NEW WIP Matrix',
+                      title: 'JPS Cloud ERP — NEW WIP Orders Matrix',
+                      subtitle: `Exported: ${getExportDateStamp()} · Total Rows: ${matrixData.rows.length}`,
+                      headers: ['SKU', 'Bag Name', 'Brand', 'Party', 'PO Numbers', 'Auto PO Bal', 'Extra Buffer', 'Effective Target', 'Manual Override', 'Ready+WIP PCS', 'Make PET (kg)', 'Make MPET (kg)', 'Make Fabric (mtr)', 'RM Cap Max PCS'],
+                      rows: matrixData.rows.map((r) => [
+                        r.skuCode,
+                        r.displayName,
+                        r.brandGroup,
+                        r.partyName || '',
+                        r.poNumbers.join(', '),
+                        r.cascade.autoOrderBalPcs,
+                        r.override.extraBufferPcs,
+                        r.cascade.effectiveTargetPcs,
+                        r.override.isManualOverride ? 'YES' : 'NO',
+                        r.cascade.totalWipAndReadyNos,
+                        r.cascade.makePetKg,
+                        r.cascade.makeMpetKg,
+                        r.cascade.makeFabMtr,
+                        r.rmCap.maxAllowedTotalPcs,
+                      ]),
+                    },
+                  ],
+                });
+              } else if (tab === 'fabric' && fabricData) {
+                downloadExcelWorkbook({
+                  fileName: `JPS_FABRIC_CONSOLIDATE_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'FABRIC CONSOLIDATE',
+                      title: 'JPS Cloud ERP — Fabric Consolidate Loom Plan',
+                      subtitle: `Exported: ${getExportDateStamp()} · Rows: ${fabricData.rows.length}`,
+                      headers: ['SKU', 'Fabric', 'Width (in)', 'Polymer', 'Status', 'Present Kg', 'Present Mtr', 'Auto Req Mtr', 'Extra Buffer', 'Effective Req Mtr', 'To Make Mtr', 'Excess Mtr', 'KG Make', 'Run Looms', 'Loom Days', 'Manual Override'],
+                      rows: fabricData.rows.map((r) => [
+                        r.skuCode,
+                        r.displayName,
+                        r.widthInch,
+                        r.polymer,
+                        r.status,
+                        r.presentNetKg,
+                        r.presentMtr,
+                        r.orderReqMtr,
+                        r.override.extraBufferMtr,
+                        r.computed.effectiveReqMtr,
+                        r.computed.toMakeMtr,
+                        r.computed.excessMtr,
+                        r.computed.kgMake,
+                        r.runLooms,
+                        r.computed.loomDays,
+                        r.override.isManualOverride ? 'YES' : 'NO',
+                      ]),
+                    },
+                  ],
+                });
+              } else if (tab === 'bopp_summary') {
+                downloadExcelWorkbook({
+                  fileName: `JPS_BOPP_SUMMARY_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'BOPP Summary',
+                      title: 'JPS Cloud ERP — BOPP Film Requirement Summary',
+                      subtitle: `Exported: ${getExportDateStamp()} · Rows: ${filteredBoppRows.length}`,
+                      headers: ['Film Type', 'Width (mm)', 'Micron', 'KB (kg)', 'Fortune (kg)', 'Daawat (kg)', 'Misc+Gen (kg)', 'Total Required (kg)', 'Store Stock (kg)', 'Deficit (kg)'],
+                      rows: filteredBoppRows.map((r) => [
+                        r.filmType,
+                        r.widthMm,
+                        r.micron,
+                        r.kbKg,
+                        r.fortuneKg,
+                        r.daawatKg,
+                        Number((r.miscKg + r.generalKg).toFixed(2)),
+                        r.totalRequiredKg,
+                        r.storeStockKg,
+                        r.deficitKg,
+                      ]),
+                    },
+                  ],
+                });
+              } else if (tab === 'bopp_schedule') {
+                downloadExcelWorkbook({
+                  fileName: `JPS_BOPP_ORDER_SHEET_${getExportDateStamp()}.xlsx`,
+                  sheets: [
+                    {
+                      name: 'BOPP Order Sheet',
+                      title: 'JPS Cloud ERP — BOPP Print Schedule',
+                      subtitle: `Exported: ${getExportDateStamp()} · Jobs: ${filteredScheduleRows.length}`,
+                      headers: ['Priority', 'Order Date', 'Job Name', 'Film Spec', 'Size (mm)', 'Circum (mm)', 'Bags', 'MTR (+5%)', 'Film KGs', 'Roto Hrs', 'Fab Lam Hrs', 'Ink Type', 'Remark'],
+                      rows: filteredScheduleRows.map((e) => [
+                        e.priority,
+                        e.orderDate ? e.orderDate.slice(0, 10) : '',
+                        e.jobName,
+                        e.filmSpec,
+                        e.filmSizeMm,
+                        e.circumMm,
+                        e.numBags,
+                        e.metrics.mtrWithBuffer,
+                        e.metrics.kgs,
+                        e.metrics.rotoHours,
+                        e.metrics.fabLamHours,
+                        e.inkType,
+                        e.marketingRemark || '',
+                      ]),
+                    },
+                  ],
+                });
+              }
+            }}
+            label="Excel"
+            title="Export active WIP Planner tab to Excel (.xlsx)"
+          />
           <button
             type="button"
             onClick={() => refreshCurrentTab(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium whitespace-nowrap cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
         </div>
@@ -1052,82 +1214,101 @@ export function WipPlannerView({
 
       {/* TAB 1: PHOTO-MATCHED WIP <-> FG FLOW MAP */}
       {tab === 'flow' && (
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5">
-          {/* Store RM Pool Strip */}
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
+          {/* Compact Store RM Pool Strip */}
           {overview && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="bg-white rounded-xl border border-slate-200 p-3">
-                <div className="text-[11px] font-semibold text-slate-500">Store BOPP / PET Film</div>
-                <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
-                  {fmt(overview.rmPools.totalFilmKg, 1)} <span className="text-xs font-normal">kg</span>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  BOPP / PET Film
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  Deficit Need: <b className="text-rose-600">{fmt(overview.kpis.totalMakePetKg + overview.kpis.totalMakeMpetKg, 1)} kg</b>
+                <div className="mt-0.5 flex items-baseline gap-1">
+                  <span className="text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
+                    {fmt(overview.rmPools.totalFilmKg, 1)}
+                  </span>
+                  <span className="text-[10px] text-slate-500">kg</span>
+                </div>
+                <div className="text-[10px] text-slate-500 truncate leading-tight mt-0.5">
+                  Deficit: <b className="text-rose-600">{fmt(overview.kpis.totalMakePetKg + overview.kpis.totalMakeMpetKg, 1)} kg</b>
                 </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-3">
-                <div className="text-[11px] font-semibold text-slate-500">Store Unlam Fabric (KEY 13/14)</div>
-                <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
-                  {fmt(overview.rmPools.totalUnlamFabricMtr, 0)} <span className="text-xs font-normal">mtr</span>
+              <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Unlam Fabric (13/14)
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  Bags Need: <b className="text-indigo-700">{fmt(overview.kpis.totalMakeFabMtr, 0)} mtr</b> · Loom Make:{' '}
+                <div className="mt-0.5 flex items-baseline gap-1">
+                  <span className="text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
+                    {fmt(overview.rmPools.totalUnlamFabricMtr, 0)}
+                  </span>
+                  <span className="text-[10px] text-slate-500">mtr</span>
+                </div>
+                <div className="text-[10px] text-slate-500 truncate leading-tight mt-0.5">
+                  Need: <b className="text-indigo-700">{fmt(overview.kpis.totalMakeFabMtr, 0)}</b> · Loom:{' '}
                   <b>{fmt(overview.kpis.totalFabricToMakeMtr, 0)} mtr</b>
                 </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-3">
-                <div className="text-[11px] font-semibold text-slate-500">Store Plastic Granules</div>
-                <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
-                  {fmt(overview.rmPools.totalGranulesKg, 1)} <span className="text-xs font-normal">kg</span>
+              <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Plastic Granules
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  Extrusion Need:{' '}
-                  <b className="text-amber-700">{fmt(overview.rmPools.granuleNeedTotals.kgMake, 0)} kg</b>
+                <div className="mt-0.5 flex items-baseline gap-1">
+                  <span className="text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
+                    {fmt(overview.rmPools.totalGranulesKg, 1)}
+                  </span>
+                  <span className="text-[10px] text-slate-500">kg</span>
+                </div>
+                <div className="text-[10px] text-slate-500 truncate leading-tight mt-0.5">
+                  Extrusion: <b className="text-amber-700">{fmt(overview.rmPools.granuleNeedTotals.kgMake, 0)} kg</b>
                 </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-3">
-                <div className="text-[11px] font-semibold text-slate-500">Active PO Bal &amp; WIP Coverage</div>
-                <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
-                  {fmt(overview.kpis.totalOrderBalPcs)} <span className="text-xs font-normal">PCS</span>
+              <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  PO Bal &amp; WIP Pool
                 </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5">
-                  WIP + Ready Ready Pool: <b>{fmt(overview.kpis.totalWipAndReadyPcs)} PCS</b>
+                <div className="mt-0.5 flex items-baseline gap-1">
+                  <span className="text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
+                    {fmt(overview.kpis.totalOrderBalPcs)}
+                  </span>
+                  <span className="text-[10px] text-slate-500">PCS</span>
+                </div>
+                <div className="text-[10px] text-emerald-700 truncate leading-tight mt-0.5">
+                  WIP + Ready: <b>{fmt(overview.kpis.totalWipAndReadyPcs)} PCS</b>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Photo-Aligned WIP <-> FG Master Matrix */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  WIP (Roll / Fabric Stage) ↔ Finished Goods (Bags FG) — Plant Stage Pairing
+          {/* Compact Photo-Aligned WIP <-> FG Master Matrix */}
+          <div className="bg-white rounded-xl border border-slate-200 p-2.5 sm:p-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="min-w-0">
+                <h2 className="text-xs font-bold text-slate-900 leading-tight">
+                  WIP (Roll / Fabric Stage) ↔ Finished Goods (Bags FG)
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Linked strictly to Customer Order Balance (Auto PO sync + RM-capped Manual Override)
+                <p className="text-[10px] text-slate-500 leading-tight">
+                  Auto-synced to Customer Order Balance + RM-capped Manual Override
                 </p>
               </div>
               {onNavigate && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onNavigate('customerOrders')}
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                    className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold text-slate-700 cursor-pointer"
                   >
                     Customer POs
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('production')}
-                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 cursor-pointer"
+                    className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-[10px] font-semibold text-indigo-700 cursor-pointer"
                   >
                     Production Floor
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('dispatch')}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-700 cursor-pointer"
+                    className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-[10px] font-semibold text-emerald-700 cursor-pointer"
                   >
                     Bags &amp; Dispatch
                   </button>
@@ -1135,120 +1316,130 @@ export function WipPlannerView({
               )}
             </div>
 
-            <div className="mt-3 space-y-2.5">
+            <div className="mt-2 space-y-1.5">
               {(overview?.chains ?? []).map((pair) => {
                 const isYellow = pair.highlight === 'YELLOW';
                 const isGreen = pair.highlight === 'GREEN';
                 const wipCardCls = isYellow
-                  ? 'bg-yellow-200/80 border-yellow-400'
+                  ? 'bg-yellow-200/75 border-yellow-400'
                   : isGreen
-                    ? 'bg-lime-300/80 border-lime-500'
-                    : 'bg-orange-50/70 border-orange-200';
+                    ? 'bg-lime-300/75 border-lime-500'
+                    : 'bg-orange-50/75 border-orange-200';
                 const fgCardCls = isGreen
-                  ? 'bg-lime-200/80 border-lime-500'
+                  ? 'bg-lime-200/75 border-lime-500'
                   : 'bg-slate-50 border-slate-200';
                 return (
                   <div
                     key={pair.chainCode}
-                    className="grid grid-cols-1 lg:grid-cols-11 gap-2.5 items-stretch p-2.5 rounded-xl border border-slate-200 bg-slate-50/50"
+                    className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_24px_minmax(0,1fr)] gap-1.5 items-stretch p-1.5 rounded-xl border border-slate-200/90 bg-slate-50/50"
                   >
                     {/* LEFT: WIP, FG Fabric Stage */}
-                    <div className={`lg:col-span-5 rounded-xl border p-3 ${wipCardCls}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="px-2 py-0.5 rounded bg-slate-900/10 text-[10px] font-bold uppercase text-slate-900">
-                          WIP, FG · KEY {pair.wipKeyNumber}
-                        </span>
-                        <span className="text-[11px] font-semibold text-slate-700">
+                    <div className={`rounded-lg border px-2.5 py-2 flex flex-col justify-between gap-1.5 ${wipCardCls}`}>
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900/10 text-[9px] font-bold uppercase text-slate-900 shrink-0">
+                            WIP · K{pair.wipKeyNumber}
+                          </span>
+                          <span className="font-bold text-xs text-slate-900 truncate">{pair.wipLabel}</span>
+                        </div>
+                        <span className="text-[10px] font-semibold text-slate-600 shrink-0 whitespace-nowrap">
                           {pair.wipStats.skuCount} SKUs · {pair.wipStats.stockUnits} Units
                         </span>
                       </div>
-                      <div className="mt-1 font-bold text-sm text-slate-900">{pair.wipLabel}</div>
-                      <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                        <div className="bg-white/80 rounded-lg px-2.5 py-1.5">
-                          <div className="text-[10px] text-slate-500">Roll Stock Weight</div>
-                          <div className="font-bold text-slate-900">{fmt(pair.wipStats.netKg, 1)} kg</div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 text-[10px]">
+                          <div className="bg-white/85 rounded-md px-2 py-0.5 whitespace-nowrap">
+                            <span className="text-slate-500">Wt: </span>
+                            <b className="text-slate-900 tabular-nums">{fmt(pair.wipStats.netKg, 1)} kg</b>
+                          </div>
+                          <div className="bg-white/85 rounded-md px-2 py-0.5 whitespace-nowrap">
+                            <span className="text-slate-500">Mtr: </span>
+                            <b className="text-slate-900 tabular-nums">{fmt(pair.wipStats.mtr, 0)}</b>
+                          </div>
                         </div>
-                        <div className="bg-white/80 rounded-lg px-2.5 py-1.5">
-                          <div className="text-[10px] text-slate-500">Meter / WIP Stage</div>
-                          <div className="font-bold text-slate-900">{fmt(pair.wipStats.mtr, 0)} mtr</div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {pair.chainCode === 'UNLAM' && (
+                            <button
+                              type="button"
+                              onClick={() => setTab('fabric')}
+                              className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-semibold hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                            >
+                              Fabric Consol. →
+                            </button>
+                          )}
+                          {onNavigate && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('inventory', pair.wipCategoryCode)}
+                              className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-800 text-[10px] font-semibold hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                            >
+                              Roll Stock
+                            </button>
+                          )}
                         </div>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {pair.chainCode === 'UNLAM' && (
-                          <button
-                            type="button"
-                            onClick={() => setTab('fabric')}
-                            className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 cursor-pointer"
-                          >
-                            Open FABRIC CONSOLIDATE →
-                          </button>
-                        )}
-                        {onNavigate && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate('inventory', pair.wipCategoryCode)}
-                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 text-[11px] font-semibold hover:bg-slate-100 cursor-pointer"
-                          >
-                            View Roll Stock
-                          </button>
-                        )}
                       </div>
                     </div>
 
                     {/* CENTER ARROW */}
-                    <div className="lg:col-span-1 flex items-center justify-center">
-                      <div className="flex lg:flex-col items-center gap-1 text-slate-400">
-                        <Scissors className="w-4 h-4 text-indigo-500" />
-                        <ArrowRight className="w-4 h-4 rotate-90 lg:rotate-0 text-indigo-500" />
+                    <div className="flex items-center justify-center">
+                      <div className="flex lg:flex-col items-center gap-0.5 text-indigo-500">
+                        <Scissors className="w-3.5 h-3.5" />
+                        <ArrowRight className="w-3.5 h-3.5 rotate-90 lg:rotate-0" />
                       </div>
                     </div>
 
                     {/* RIGHT: FG Bag Stage */}
-                    <div className={`lg:col-span-5 rounded-xl border p-3 ${fgCardCls}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-[10px] font-bold uppercase text-slate-950">
-                          FG · KEY {pair.fgKeyNumber}
-                        </span>
-                        <span className="text-[11px] font-semibold text-slate-700">
+                    <div className={`rounded-lg border px-2.5 py-2 flex flex-col justify-between gap-1.5 ${fgCardCls}`}>
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-400 text-[9px] font-bold uppercase text-slate-950 shrink-0">
+                            FG · K{pair.fgKeyNumber}
+                          </span>
+                          <span className="font-bold text-xs text-slate-900 truncate">{pair.fgLabel}</span>
+                        </div>
+                        <span className="text-[10px] font-semibold text-slate-600 shrink-0 whitespace-nowrap">
                           {pair.fgStats.skuCount} SKUs · {pair.fgStats.stockUnits} Bales
                         </span>
                       </div>
-                      <div className="mt-1 font-bold text-sm text-slate-900">{pair.fgLabel}</div>
-                      <div className="mt-2 grid grid-cols-3 gap-1.5 text-xs">
-                        <div className="bg-white/85 rounded-lg px-2 py-1.5">
-                          <div className="text-[10px] text-slate-500">Order Target</div>
-                          <div className="font-bold text-slate-900">{fmt(pair.fgStats.orderBalPcs)}</div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1 text-[10px]">
+                          <div className="bg-white/90 rounded-md px-1.5 py-0.5 whitespace-nowrap">
+                            <span className="text-slate-500">Tgt: </span>
+                            <b className="text-slate-900 tabular-nums">{fmt(pair.fgStats.orderBalPcs)}</b>
+                          </div>
+                          <div className="bg-white/90 rounded-md px-1.5 py-0.5 whitespace-nowrap">
+                            <span className="text-slate-500">R+W: </span>
+                            <b className="text-emerald-700 tabular-nums">{fmt(pair.fgStats.wipPlusReadyPcs)}</b>
+                          </div>
+                          <div className="bg-white/90 rounded-md px-1.5 py-0.5 whitespace-nowrap">
+                            <span className="text-slate-500">Make: </span>
+                            <b className="text-indigo-700 tabular-nums">{fmt(pair.fgStats.pendingProducePcs)}</b>
+                          </div>
                         </div>
-                        <div className="bg-white/85 rounded-lg px-2 py-1.5">
-                          <div className="text-[10px] text-slate-500">Ready + WIP</div>
-                          <div className="font-bold text-emerald-700">{fmt(pair.fgStats.wipPlusReadyPcs)}</div>
-                        </div>
-                        <div className="bg-white/85 rounded-lg px-2 py-1.5">
-                          <div className="text-[10px] text-slate-500">Pending Make</div>
-                          <div className="font-bold text-indigo-700">{fmt(pair.fgStats.pendingProducePcs)}</div>
-                        </div>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWipCategory(pair.fgCategoryCode);
-                            setWipFilterMode('ALL');
-                            setTab('new_wip');
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 cursor-pointer"
-                        >
-                          Open NEW WIP ({pair.fgCategoryCode}) →
-                        </button>
-                        {pair.chainCode === 'FILM' && (
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => setTab('bopp_schedule')}
-                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 text-[11px] font-semibold hover:bg-slate-100 cursor-pointer"
+                            onClick={() => {
+                              setWipCategory(pair.fgCategoryCode);
+                              setWipFilterMode('ALL');
+                              setTab('new_wip');
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-semibold hover:bg-indigo-700 whitespace-nowrap cursor-pointer"
                           >
-                            BOPP Schedule
+                            NEW WIP →
                           </button>
-                        )}
+                          {pair.chainCode === 'FILM' && (
+                            <button
+                              type="button"
+                              onClick={() => setTab('bopp_schedule')}
+                              className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-800 text-[10px] font-semibold hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                            >
+                              BOPP Sheet
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1257,28 +1448,32 @@ export function WipPlannerView({
             </div>
 
             {/* Bottom Secondary Keys: 14, 10, 11, 12, 9 */}
-            <div className="mt-4 pt-3 border-t border-slate-200">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                Secondary Jobwork, Purchase Fabric, Wastage &amp; Tapes (KEY Matrix Rows 13–24)
+            <div className="mt-2.5 pt-2 border-t border-slate-200">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Secondary Jobwork, Purchase Fabric, Wastage &amp; Tapes (KEY 13–24)
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
                 {(overview?.secondaryKeys ?? []).map((sk) => (
                   <div
                     key={sk.code}
-                    className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 flex flex-col justify-between"
+                    className="rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1.5 flex flex-col justify-between"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="px-1.5 py-0.5 rounded bg-amber-200/70 text-[10px] font-bold text-slate-900">
-                          {sk.group} · {sk.keyNumber}
+                        <span className="px-1 py-0.5 rounded bg-amber-200/70 text-[9px] font-bold text-slate-900">
+                          {sk.group} · K{sk.keyNumber}
                         </span>
-                        <span className="text-[10px] text-slate-500">{sk.skuCount} SKUs</span>
+                        <span className="text-[9px] text-slate-500">{sk.skuCount} SKUs</span>
                       </div>
-                      <div className="mt-1 text-xs font-bold text-slate-800">{sk.label}</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">{sk.note}</div>
+                      <div className="mt-0.5 text-[11px] font-bold text-slate-800 leading-tight truncate" title={sk.label}>
+                        {sk.label}
+                      </div>
+                      <div className="text-[10px] text-slate-500 truncate" title={sk.note}>
+                        {sk.note}
+                      </div>
                     </div>
-                    <div className="mt-2 pt-1.5 border-t border-slate-200/70 flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-800">{fmt(sk.netKg, 1)} kg</span>
+                    <div className="mt-1 pt-1 border-t border-slate-200/70 flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-slate-800 tabular-nums">{fmt(sk.netKg, 1)} kg</span>
                       {onNavigate && (
                         <button
                           type="button"

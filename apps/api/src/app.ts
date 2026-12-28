@@ -16,8 +16,13 @@ import { customerOrderRoutes } from './routes/customerOrders.js';
 import { vendorInwardRoutes } from './routes/vendorInward.js';
 import { wipPlanningRoutes } from './routes/wipPlanning.js';
 import { assistantRoutes } from './routes/assistant.js';
+import { valuationRoutes } from './routes/valuations.js';
 
-export async function buildApp() {
+export interface BuildAppOptions {
+  verifyUserInDb?: boolean;
+}
+
+export async function buildApp(opts: BuildAppOptions = {}) {
   const app = Fastify({
     logger: false,
     bodyLimit: 25 * 1024 * 1024, // Supports base64 customer PO PDFs/images, avatar portraits & batch payloads
@@ -29,14 +34,45 @@ export async function buildApp() {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-    : null;
+    : [];
+  const isProd = process.env.NODE_ENV === 'production';
 
   await app.register(cors, {
-    origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
+    origin: (origin, cb) => {
+      // Allow same-origin / server-to-server / CLI requests with no Origin header
+      if (!origin) {
+        cb(null, true);
+        return;
+      }
+      if (allowedOrigins.length > 0) {
+        cb(null, allowedOrigins.includes(origin));
+        return;
+      }
+      if (!isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+        cb(null, true);
+        return;
+      }
+      // Never reflect arbitrary attacker origins with credentials: true
+      cb(null, false);
+    },
     credentials: true,
     exposedHeaders: ['Content-Disposition'],
   });
-  await app.register(authPlugin);
+
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (!reply.hasHeader('X-Content-Type-Options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    if (!reply.hasHeader('X-Frame-Options')) {
+      reply.header('X-Frame-Options', 'DENY');
+    }
+    if (!reply.hasHeader('Referrer-Policy')) {
+      reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+    return payload;
+  });
+
+  await app.register(authPlugin, { verifyUserInDb: opts.verifyUserInDb ?? isProd });
 
   app.get('/health', async () => ({ status: 'ok', service: 'jps-erp-api' }));
 
@@ -55,6 +91,7 @@ export async function buildApp() {
   await app.register(vendorInwardRoutes);
   await app.register(wipPlanningRoutes);
   await app.register(assistantRoutes);
+  await app.register(valuationRoutes);
 
   return app;
 }

@@ -18,6 +18,7 @@ import {
   type CategoryDefinition,
   type CategoryGroup,
   type DefineSkuInput,
+  type ValuationType,
 } from '@jps/shared';
 import {
   Plus,
@@ -50,7 +51,8 @@ import {
   ErpSelect,
   erpControlClass,
 } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 import {
   calcFilmRollMtr,
   getCategoryUnitMeta,
@@ -70,6 +72,11 @@ import {
   type BoppUnlamFabricOption,
 } from './erp/BoppBagSpecForm';
 import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
+import {
+  ItemValuationCell,
+  ValuationTypeSelector,
+  getDefaultValuationFromDate,
+} from './erp/ItemValuationKit';
 
 interface MasterItem {
   id: string;
@@ -100,6 +107,8 @@ interface MasterItem {
     remainingNos: number;
     status: string;
   }>;
+  valuationRate?: number | null;
+  valuation?: { selectedSource?: string | null; selectedRate?: number | null } | null;
 }
 
 const HIDDEN_FILM_LIST_ATTRS = new Set(['gsm', 'sizeMm', 'filmType']);
@@ -174,6 +183,8 @@ export function MasterCatalogView({
   const [selectedInkCompany, setSelectedInkCompany] = useState<string>('ALL');
   const [selectedSubType, setSelectedSubType] = useState<string>('ALL');
   const [search, setSearch] = useState('');
+  const [valuationType, setValuationType] = useState<ValuationType>('LATEST_PURCHASE_PRICE');
+  const [valuationFromDate, setValuationFromDate] = useState<string>(() => getDefaultValuationFromDate());
   const [items, setItems] = useState<MasterItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -300,6 +311,12 @@ export function MasterCatalogView({
       else if (groupFilter !== 'ALL') qs.set('group', groupFilter);
       if (search.trim()) qs.set('q', search.trim());
       qs.set('limit', '1000');
+      if (user.effectiveCanViewRates) {
+        qs.set('valuationType', valuationType);
+        if (valuationType === 'FROM_DATE_AVG' && valuationFromDate) {
+          qs.set('valuationFromDate', valuationFromDate);
+        }
+      }
       const res = await apiFetch<{ items: MasterItem[] }>(`/api/v1/items?${qs.toString()}`);
       setItems(res.items);
       itemsPagination.resetPage();
@@ -325,7 +342,7 @@ export function MasterCatalogView({
 
   useEffect(() => {
     loadItems();
-  }, [selectedCat, groupFilter]);
+  }, [selectedCat, groupFilter, valuationType, valuationFromDate]);
 
   useEffect(() => {
     if (!hasPermission(user, 'PARTY_READ')) return;
@@ -1620,7 +1637,7 @@ export function MasterCatalogView({
         pagination={itemsPagination}
         itemLabel="master items"
         header={
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
+          <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <div className="flex flex-wrap items-center gap-2">
               <span>
                 Total catalog matches: <strong className="text-slate-800">{displayedItems.length}</strong> items
@@ -1636,11 +1653,81 @@ export function MasterCatalogView({
                 </span>
               )}
             </div>
-            {!user.effectiveCanViewRates && (
-              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                Rates Hidden ({formatRoleTier(user.tier)})
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {user.effectiveCanViewRates ? (
+                <ValuationTypeSelector
+                  compact
+                  valuationType={valuationType}
+                  onChangeType={setValuationType}
+                  fromDate={valuationFromDate}
+                  onChangeFromDate={setValuationFromDate}
+                />
+              ) : (
+                <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                  Rates Hidden ({formatRoleTier(user.tier)})
+                </span>
+              )}
+              <ErpExcelButton
+                compact
+                disabled={displayedItems.length === 0}
+                onClick={() => {
+                  const showRates = user.effectiveCanViewRates;
+                  const catLabel = selectedCat === 'ALL' ? groupFilter : activeCategoryDef.name;
+                  downloadExcelWorkbook({
+                    fileName: `JPS_Master_Products_${catLabel}_${getExportDateStamp()}.xlsx`,
+                    sheets: [
+                      {
+                        name: 'Master Products',
+                        title: `JPS Cloud ERP — Master Products (${catLabel})`,
+                        subtitle: `Exported: ${getExportDateStamp()} · Total Items: ${displayedItems.length}${showRates ? ` · Valuation: ${valuationType}` : ' · Rates Hidden'}`,
+                        headers: [
+                          'S/N',
+                          'SKU Code',
+                          'Specification / Name',
+                          'Category',
+                          'Group',
+                          'Aliases',
+                          'Opening Net Kg',
+                          'Rolls / Nos',
+                          'Length (Mtr)',
+                          ...(showRates ? [`Rate (${valuationType})`, 'UOM'] : []),
+                          'Attributes',
+                        ],
+                        rows: displayedItems.map((it, i) => {
+                          const unitCount = it.stockUnits?.length ?? 0;
+                          const rollNos = unitCount > 0 ? unitCount : it.openingStock?.nosRolls ?? 0;
+                          const netKg = it.openingStock ? Number(it.openingStock.netKg) : 0;
+                          const mtr = it.openingStock ? Number(it.openingStock.mtr) : 0;
+                          const attrStr = Object.entries(it.attributes || {})
+                            .filter(([k, v]) => v !== null && v !== '' && (showRates || k !== 'presentPrice'))
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join(' | ');
+                          const rateVal =
+                            it.valuationRate ??
+                            it.valuation?.selectedRate ??
+                            (it.attributes?.presentPrice != null && it.attributes.presentPrice !== ''
+                              ? Number(it.attributes.presentPrice)
+                              : null);
+                          return [
+                            i + 1,
+                            it.skuCode,
+                            it.displayName,
+                            it.category.name,
+                            it.category.group,
+                            (it.aliases || []).join(', '),
+                            netKg,
+                            rollNos,
+                            mtr,
+                            ...(showRates ? [rateVal, it.baseUom] : []),
+                            attrStr,
+                          ];
+                        }),
+                      },
+                    ],
+                  });
+                }}
+              />
+            </div>
           </div>
         }
       >
@@ -1652,14 +1739,15 @@ export function MasterCatalogView({
               <th className="py-2.5 px-3 font-semibold">Alias / Coded Name</th>
               <th className="py-2.5 px-3 font-semibold text-right">Opening Net Kg</th>
               <th className="py-2.5 px-3 font-semibold text-right">Rolls / Mtr</th>
+              {user.effectiveCanViewRates && <th className="py-2.5 px-3 font-semibold text-right">Price / Valuation</th>}
               {(canEdit || canLock || canDelete) && <th className="py-2.5 px-3 font-semibold text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
-              <tr><td colSpan={6} className="py-8 text-center text-slate-400">Loading items...</td></tr>
+              <tr><td colSpan={7} className="py-8 text-center text-slate-400">Loading items...</td></tr>
             ) : itemsPagination.pagedItems.length === 0 ? (
-              <tr><td colSpan={6} className="py-8 text-center text-slate-400">No items in this category yet.</td></tr>
+              <tr><td colSpan={7} className="py-8 text-center text-slate-400">No items in this category yet.</td></tr>
             ) : (
               itemsPagination.pagedItems.map((it, rowIdx) => {
                 const unitCount = it.stockUnits?.length ?? 0;
@@ -1724,6 +1812,21 @@ export function MasterCatalogView({
                       rowIdx={rowIdx}
                     />
                   </td>
+                  {user.effectiveCanViewRates && (
+                    <td className="py-2.5 px-3 text-right">
+                      <ItemValuationCell
+                        itemId={it.id}
+                        itemName={it.displayName}
+                        uom={it.baseUom}
+                        valuationType={valuationType}
+                        fromDate={valuationFromDate}
+                        rate={it.valuationRate ?? it.valuation?.selectedRate ?? (it.attributes?.presentPrice != null && it.attributes.presentPrice !== '' ? Number(it.attributes.presentPrice) : null)}
+                        source={it.valuation?.selectedSource ?? null}
+                        canEditMarketPrice={canEdit}
+                        onMarketPriceSaved={() => void loadItems()}
+                      />
+                    </td>
+                  )}
                   {(canEdit || canLock || canDelete) && (
                     <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
                       {canEdit && (

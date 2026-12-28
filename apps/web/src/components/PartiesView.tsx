@@ -1,9 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { CATEGORY_BY_CODE, RAW_MATERIAL_CATEGORIES, formatRoleTier, hasPermission } from '@jps/shared';
+import {
+  CATEGORY_BY_CODE,
+  RAW_MATERIAL_CATEGORIES,
+  formatRoleTier,
+  hasPermission,
+  type ValuationType,
+} from '@jps/shared';
 import { Building2, Plus, Phone, Mail, MapPin, Layers, IndianRupee, Search, Edit3, Check, Package } from 'lucide-react';
 import { apiFetch, type SessionUser } from '../lib/api';
 import { ErpField, ErpFormModal, ErpFormSection, ErpInput, ErpSelect } from './erp/ErpFormKit';
-import { ErpPagination, usePagination } from './erp/ErpTableKit';
+import { ErpExcelButton, ErpPagination, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp, type ExcelSheetSpec } from '../lib/excelExport';
+import {
+  ItemValuationCell,
+  ValuationTypeSelector,
+  getDefaultValuationFromDate,
+} from './erp/ItemValuationKit';
 
 interface Party {
   id: string;
@@ -29,6 +41,8 @@ interface Party {
   vendorRates: Array<{
     id: string;
     ratePerUnit: string | null;
+    valuationRate?: number | null;
+    valuation?: { selectedSource?: string | null; selectedRate?: number | null } | null;
     uom: string;
     item: { id: string; skuCode: string; displayName: string };
   }>;
@@ -47,6 +61,8 @@ const PARTY_ROLE_BADGE: Record<string, string> = {
 export function PartiesView({ user }: { user: SessionUser }) {
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [rmFilter, setRmFilter] = useState<string>('ALL');
+  const [valuationType, setValuationType] = useState<ValuationType>('LATEST_PURCHASE_PRICE');
+  const [valuationFromDate, setValuationFromDate] = useState<string>(() => getDefaultValuationFromDate());
   const [searchQuery, setSearchQuery] = useState('');
   const [parties, setParties] = useState<Party[]>([]);
   const [selected, setSelected] = useState<Party | null>(null);
@@ -81,7 +97,15 @@ export function PartiesView({ user }: { user: SessionUser }) {
 
   async function loadParties() {
     try {
-      const qs = roleFilter !== 'ALL' ? `?role=${roleFilter}` : '';
+      const sp = new URLSearchParams();
+      if (roleFilter !== 'ALL') sp.set('role', roleFilter);
+      if (user.effectiveCanViewRates) {
+        sp.set('valuationType', valuationType);
+        if (valuationType === 'FROM_DATE_AVG' && valuationFromDate) {
+          sp.set('valuationFromDate', valuationFromDate);
+        }
+      }
+      const qs = sp.toString() ? `?${sp.toString()}` : '';
       const res = await apiFetch<{ parties: Party[] }>(`/api/v1/parties${qs}`);
       setParties(res.parties);
       if (selected) {
@@ -95,7 +119,7 @@ export function PartiesView({ user }: { user: SessionUser }) {
 
   useEffect(() => {
     loadParties();
-  }, [roleFilter]);
+  }, [roleFilter, valuationType, valuationFromDate]);
 
   function openCreateModal() {
     setEditingParty(null);
@@ -332,9 +356,101 @@ export function PartiesView({ user }: { user: SessionUser }) {
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Party List (Fixed Header + Scrollable Grid + Pinned Pagination) */}
         <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 min-h-[240px] flex flex-col overflow-hidden">
-          <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+          <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span className="font-bold text-slate-800">Party Directory ({visibleParties.length})</span>
-            <span>Click any party to view contacts, liners &amp; rate card</span>
+            <div className="flex items-center gap-2">
+              <span className="hidden sm:inline text-[11px] text-slate-500">Click any party to view details</span>
+              <ErpExcelButton
+                compact
+                disabled={visibleParties.length === 0}
+                onClick={() => {
+                  const showRates = user.effectiveCanViewRates;
+                  const sheets: ExcelSheetSpec[] = [
+                    {
+                      name: 'Vendors & Parties',
+                      title: 'JPS Cloud ERP — Vendors, Manufacturers & Customers Directory',
+                      subtitle: `Exported: ${getExportDateStamp()} · Filter: ${roleFilter} · Total: ${visibleParties.length}`,
+                      headers: [
+                        'S/N',
+                        'Party Code',
+                        'Name',
+                        'Roles',
+                        'Raw Materials Supplied',
+                        'GSTIN',
+                        'Email',
+                        'Primary Contact',
+                        'Phone',
+                        'City',
+                        'State',
+                        'PIN Code',
+                        'Credit Days',
+                        'Liner Specs',
+                      ],
+                      rows: visibleParties.map((p, i) => {
+                        const primary = p.contacts.find((c) => c.isPrimary) || p.contacts[0];
+                        return [
+                          i + 1,
+                          p.partyCode,
+                          p.name,
+                          p.roles.join(', '),
+                          (p.suppliedCategories || [])
+                            .map((c) => CATEGORY_BY_CODE.get(c)?.name || c)
+                            .join(', '),
+                          p.gstin || '',
+                          p.email || '',
+                          primary?.name || '',
+                          primary?.phone || '',
+                          p.city || '',
+                          p.state || '',
+                          p.pincode || '',
+                          p.creditDays || 0,
+                          p.linerSpecs.length,
+                        ];
+                      }),
+                    },
+                    {
+                      name: 'Liner Specs',
+                      title: 'JPS Cloud ERP — Party Liner Specifications',
+                      subtitle: `Exported: ${getExportDateStamp()}`,
+                      headers: ['Party Code', 'Party Name', 'Size Label', 'Material', 'Weight (Gms)', 'Order Buffer (Kg)'],
+                      rows: visibleParties.flatMap((p) =>
+                        p.linerSpecs.map((ls) => [
+                          p.partyCode,
+                          p.name,
+                          ls.sizeLabel,
+                          ls.material,
+                          Number(ls.weightGms || 0),
+                          Number(ls.orderBufferKg || 0),
+                        ])
+                      ),
+                    },
+                  ];
+                  if (showRates) {
+                    sheets.push({
+                      name: 'Vendor Rate Card',
+                      title: `JPS Cloud ERP — Vendor Rate Card (${valuationType})`,
+                      subtitle: `Exported: ${getExportDateStamp()}`,
+                      headers: ['Party Code', 'Party Name', 'SKU', 'Item Name', 'Card Rate (INR)', 'UOM', `Valuation (${valuationType})`],
+                      rows: visibleParties.flatMap((p) =>
+                        p.vendorRates.map((vr) => [
+                          p.partyCode,
+                          p.name,
+                          vr.item.skuCode,
+                          vr.item.displayName,
+                          vr.ratePerUnit != null ? Number(vr.ratePerUnit) : null,
+                          vr.uom,
+                          vr.valuationRate ?? vr.valuation?.selectedRate ?? null,
+                        ])
+                      ),
+                    });
+                  }
+                  downloadExcelWorkbook({
+                    fileName: `JPS_Parties_${roleFilter}_${getExportDateStamp()}.xlsx`,
+                    sheets,
+                  });
+                }}
+              />
+            </div>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 content-start">
             {partiesPagination.pagedItems.length === 0 ? (
@@ -578,9 +694,20 @@ export function PartiesView({ user }: { user: SessionUser }) {
               </div>
 
               {/* Vendor Rates (Tier 1 / Accounts only) */}
-              <div className="space-y-1.5 pt-2 border-t border-slate-200">
-                <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <IndianRupee className="w-3.5 h-3.5" /> Vendor Rate Card
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                    <IndianRupee className="w-3.5 h-3.5" /> Vendor Rate Card
+                  </div>
+                  {user.effectiveCanViewRates && (
+                    <ValuationTypeSelector
+                      compact
+                      valuationType={valuationType}
+                      onChangeType={setValuationType}
+                      fromDate={valuationFromDate}
+                      onChangeFromDate={setValuationFromDate}
+                    />
+                  )}
                 </div>
                 {!user.effectiveCanViewRates ? (
                   <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
@@ -590,9 +717,24 @@ export function PartiesView({ user }: { user: SessionUser }) {
                   <div className="text-xs text-slate-400">No item rates mapped yet.</div>
                 ) : (
                   selected.vendorRates.map((vr) => (
-                    <div key={vr.id} className="text-xs bg-slate-50 rounded p-2 flex justify-between">
-                      <span className="truncate">{vr.item.displayName}</span>
-                      <span className="font-mono font-semibold">₹{vr.ratePerUnit}/{vr.uom}</span>
+                    <div key={vr.id} className="text-xs bg-slate-50 rounded-lg px-2 py-1.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-slate-800">{vr.item.displayName}</div>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          Card: ₹{vr.ratePerUnit}/{vr.uom}
+                        </div>
+                      </div>
+                      <ItemValuationCell
+                        itemId={vr.item.id}
+                        itemName={vr.item.displayName}
+                        uom={vr.uom}
+                        valuationType={valuationType}
+                        fromDate={valuationFromDate}
+                        rate={vr.valuationRate ?? (vr.ratePerUnit != null ? Number(vr.ratePerUnit) : null)}
+                        source={vr.valuation?.selectedSource ?? null}
+                        canEditMarketPrice={canEdit}
+                        onMarketPriceSaved={() => void loadParties()}
+                      />
                     </div>
                   ))
                 )}

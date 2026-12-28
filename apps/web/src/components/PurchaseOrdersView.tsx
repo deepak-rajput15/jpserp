@@ -48,7 +48,8 @@ import {
   ErpTextarea,
   erpControlClass,
 } from './erp/ErpFormKit';
-import { ERP_STICKY_THEAD_CLS, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { ERP_STICKY_THEAD_CLS, ErpExcelButton, ErpTableCard, usePagination } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 
 type PoTab = 'list' | 'create';
 type PricingMode = 'LAST_PURCHASE' | 'JPS_DECIDED' | 'BLANK';
@@ -1197,10 +1198,130 @@ export function PurchaseOrdersView({
               <span className="font-bold text-slate-800">
                 Purchase Order Register ({filteredOrders.length})
               </span>
-              <div className="flex items-center gap-3">
-                <span className="hidden md:inline text-[11px] text-slate-500">
+              <div className="flex items-center gap-2">
+                <span className="hidden xl:inline text-[11px] text-slate-500">
                   Admin OK/Amend → Send PO → Store GRN • Click any row to expand line items
                 </span>
+                <ErpExcelButton
+                  compact
+                  disabled={filteredOrders.length === 0}
+                  onClick={() => {
+                    const showRates = user.effectiveCanViewRates;
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Purchase_Orders_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'PO Register',
+                          title: 'JPS Cloud ERP — Purchase Order Register',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total POs: ${filteredOrders.length}${showRates ? '' : ' · Rates Hidden'}`,
+                          headers: [
+                            'S/N',
+                            'PO Number',
+                            'PO Date',
+                            'Supplier',
+                            'Supplier Code',
+                            'Department',
+                            'Status',
+                            'Line Items',
+                            'Ordered Qty',
+                            'Received Qty',
+                            'Pending Qty',
+                            'GRN Count',
+                            ...(showRates ? ['Freight (INR)', 'Grand Total (INR)'] : []),
+                            'Requested By',
+                            'Approved By',
+                            'Remarks',
+                          ],
+                          rows: filteredOrders.map((po, i) => {
+                            const ordQty = po.items.reduce((s, it) => s + Number(it.orderedQty || 0), 0);
+                            const recQty = po.items.reduce((s, it) => s + Number(it.receivedQty || 0), 0);
+                            const pendQty = po.items.reduce((s, it) => s + Number(it.pendingQty || 0), 0);
+                            const sub = po.items.reduce(
+                              (s, it) => s + (it.unitPrice != null ? Number(it.unitPrice) * Number(it.orderedQty || 0) : 0),
+                              0
+                            );
+                            const gst = po.items.reduce(
+                              (s, it) =>
+                                s +
+                                (it.unitPrice != null
+                                  ? (Number(it.unitPrice) * Number(it.orderedQty || 0) * Number(it.gstRate || 0)) / 100
+                                  : 0),
+                              0
+                            );
+                            const fr = Number(po.freightCharges || 0);
+                            return [
+                              i + 1,
+                              po.poNumber,
+                              po.poDate.slice(0, 10),
+                              po.supplier.name,
+                              po.supplier.partyCode,
+                              DEPARTMENT_LABELS[po.concernedDepartment] || po.concernedDepartment,
+                              po.status,
+                              po.items.length,
+                              Number(ordQty.toFixed(3)),
+                              Number(recQty.toFixed(3)),
+                              Number(pendQty.toFixed(3)),
+                              po.receipts.length,
+                              ...(showRates ? [fr, Number((sub + gst + fr).toFixed(2))] : []),
+                              po.requestedBy?.name || '',
+                              po.approvedBy?.name || '',
+                              po.remarks || '',
+                            ];
+                          }),
+                        },
+                        {
+                          name: 'PO Line Items',
+                          title: 'JPS Cloud ERP — Purchase Order Line Items',
+                          subtitle: `Exported: ${getExportDateStamp()}`,
+                          headers: [
+                            'PO Number',
+                            'PO Date',
+                            'Supplier',
+                            'Status',
+                            'S.No',
+                            'SKU',
+                            'Item Description',
+                            'HSN',
+                            'Ordered Qty',
+                            'UOM',
+                            'Received Qty',
+                            'Pending Qty',
+                            ...(showRates ? ['Pricing Mode', 'Unit Price (INR)', 'GST %', 'Line Total (INR)'] : []),
+                          ],
+                          rows: filteredOrders.flatMap((po) =>
+                            po.items.map((it) => {
+                              const taxable = it.unitPrice != null ? Number(it.unitPrice) * Number(it.orderedQty || 0) : null;
+                              const total =
+                                taxable != null ? Number((taxable * (1 + Number(it.gstRate || 0) / 100)).toFixed(2)) : null;
+                              return [
+                                po.poNumber,
+                                po.poDate.slice(0, 10),
+                                po.supplier.name,
+                                po.status,
+                                it.sNo,
+                                it.item.skuCode,
+                                it.descriptionOverride || it.item.displayName,
+                                it.hsnCode || '',
+                                Number(it.orderedQty || 0),
+                                it.uom,
+                                Number(it.receivedQty || 0),
+                                Number(it.pendingQty || 0),
+                                ...(showRates
+                                  ? [
+                                      it.pricingMode,
+                                      it.unitPrice != null ? Number(it.unitPrice) : null,
+                                      Number(it.gstRate || 0),
+                                      total,
+                                    ]
+                                  : []),
+                              ];
+                            })
+                          ),
+                        },
+                      ],
+                    });
+                  }}
+                />
                 {poPagination.pagedItems.length > 0 && (
                   <button
                     type="button"

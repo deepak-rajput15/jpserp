@@ -11,6 +11,7 @@ import {
   type Permission,
   type RoleTier,
 } from '@jps/shared';
+import { prisma } from '../lib/prisma.js';
 
 export interface AuthUser {
   userId: string;
@@ -85,8 +86,18 @@ export function requireModule(required: ErpModuleCode | ErpModuleCode[]) {
   };
 }
 
-export const authPlugin = fp(async function (app: FastifyInstance) {
+export interface AuthPluginOptions {
+  /**
+   * When true (always enabled in server.ts), re-checks user `isActive`, role tier,
+   * department, rate access, and allowedModules directly from PostgreSQL on every request
+   * so suspended or demoted accounts lose privileges immediately.
+   */
+  verifyUserInDb?: boolean;
+}
+
+export const authPlugin = fp(async function (app: FastifyInstance, opts: AuthPluginOptions = {}) {
   const secret = process.env.JWT_SECRET || 'jps-erp-dev-secret-change-in-prod';
+  const verifyInDb = opts.verifyUserInDb ?? false;
   await app.register(fastifyJwt, { secret });
 
   app.decorate('authenticate', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -94,6 +105,36 @@ export const authPlugin = fp(async function (app: FastifyInstance) {
       await request.jwtVerify();
     } catch {
       return reply.status(401).send({ error: 'Invalid or expired token' });
+    }
+
+    if (verifyInDb) {
+      const liveUser = await prisma.user.findUnique({
+        where: { id: request.user.userId },
+        select: {
+          id: true,
+          empCode: true,
+          name: true,
+          tier: true,
+          departmentId: true,
+          canViewRates: true,
+          allowedModules: true,
+          isActive: true,
+          department: { select: { code: true } },
+        },
+      });
+      if (!liveUser || !liveUser.isActive) {
+        return reply.status(401).send({ error: 'Account inactive or revoked' });
+      }
+      request.user = {
+        userId: liveUser.id,
+        empCode: liveUser.empCode,
+        name: liveUser.name,
+        tier: liveUser.tier,
+        departmentId: liveUser.departmentId,
+        departmentCode: liveUser.department.code,
+        canViewRates: liveUser.canViewRates,
+        allowedModules: liveUser.allowedModules,
+      };
     }
   });
 });

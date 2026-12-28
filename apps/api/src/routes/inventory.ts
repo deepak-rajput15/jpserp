@@ -6,9 +6,11 @@ import {
   inwardEntrySchema,
   outwardEntrySchema,
   resolveSplitUnitWeights,
+  valuationTypeSchema,
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { computeItemValuationsBatch } from '../lib/itemValuation.js';
 import { deleteStockLedgerEntry } from '../lib/ledgerDelete.js';
 import { generateStockReport, resolveReportPeriod } from '../lib/stockReport.js';
 import { replyWithRateMask, requireModule, requirePermission } from '../plugins/auth.js';
@@ -26,13 +28,15 @@ export async function inventoryRoutes(app: FastifyInstance) {
     '/api/v1/inventory/stock',
     { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule('STORE')] },
     async (request, reply) => {
-      const { categoryCode, group, from, to, q, onlyWithStock } = request.query as {
+      const { categoryCode, group, from, to, q, onlyWithStock, valuationType, valuationFromDate } = request.query as {
         categoryCode?: string;
         group?: string;
         from?: string;
         to?: string;
         q?: string;
         onlyWithStock?: string;
+        valuationType?: string;
+        valuationFromDate?: string;
       };
 
       const { fromDate, toDate } = parseIsoDateRange(from, to);
@@ -176,6 +180,29 @@ export async function inventoryRoutes(app: FastifyInstance) {
           return true;
         });
 
+      const allowRates = canUserViewRates(request.user);
+      if (allowRates && filtered.length > 0) {
+        const parsedValType = valuationType ? valuationTypeSchema.safeParse(valuationType) : null;
+        const valMap = await computeItemValuationsBatch(
+          prisma,
+          filtered.map((r) => r.itemId),
+          {
+            valuationType: parsedValType?.success ? parsedValType.data : 'LATEST_PURCHASE_PRICE',
+            fromDate:
+              valuationFromDate && /^\d{4}-\d{2}-\d{2}$/.test(valuationFromDate)
+                ? valuationFromDate
+                : undefined,
+          }
+        );
+        return replyWithRateMask(reply, request.user, {
+          stock: filtered.map((r) => ({
+            ...r,
+            valuation: valMap.get(r.itemId) ?? null,
+            valuationRate: valMap.get(r.itemId)?.selectedRate ?? null,
+          })),
+        });
+      }
+
       return reply.send({ stock: filtered });
     }
   );
@@ -185,7 +212,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     '/api/v1/inventory/units',
     { preHandler: [app.authenticate, requirePermission('INVENTORY_READ'), requireModule(['STORE', 'PRODUCTION', 'DISPATCH'])] },
     async (request, reply) => {
-      const { categoryCode, itemId, status, from, to, q, limit } = request.query as {
+      const { categoryCode, itemId, status, from, to, q, limit, valuationType, valuationFromDate } = request.query as {
         categoryCode?: string;
         itemId?: string;
         status?: 'ACTIVE' | 'ALL' | 'IN_STOCK' | 'PARTIAL' | 'CONSUMED';
@@ -193,6 +220,8 @@ export async function inventoryRoutes(app: FastifyInstance) {
         to?: string;
         q?: string;
         limit?: string;
+        valuationType?: string;
+        valuationFromDate?: string;
       };
 
       const { fromDate, toDate } = parseIsoDateRange(from, to);
@@ -274,6 +303,29 @@ export async function inventoryRoutes(app: FastifyInstance) {
         orderBy: [{ inwardDate: 'desc' }, { createdAt: 'desc' }],
         take,
       });
+
+      const allowRatesUnits = canUserViewRates(request.user);
+      if (allowRatesUnits && units.length > 0) {
+        const parsedValType = valuationType ? valuationTypeSchema.safeParse(valuationType) : null;
+        const valMap = await computeItemValuationsBatch(
+          prisma,
+          units.map((u) => u.itemId),
+          {
+            valuationType: parsedValType?.success ? parsedValType.data : 'LATEST_PURCHASE_PRICE',
+            fromDate:
+              valuationFromDate && /^\d{4}-\d{2}-\d{2}$/.test(valuationFromDate)
+                ? valuationFromDate
+                : undefined,
+          }
+        );
+        return replyWithRateMask(reply, request.user, {
+          units: units.map((u) => ({
+            ...u,
+            valuation: valMap.get(u.itemId) ?? null,
+            valuationRate: valMap.get(u.itemId)?.selectedRate ?? null,
+          })),
+        });
+      }
 
       return replyWithRateMask(reply, request.user, { units });
     }
@@ -1193,6 +1245,8 @@ export async function inventoryRoutes(app: FastifyInstance) {
         group?: string;
         q?: string;
         scope?: string;
+        valuationType?: string;
+        valuationFromDate?: string;
       };
 
       const resolved = resolveReportPeriod({
@@ -1213,6 +1267,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ? q.scope
           : 'ALL';
 
+      const parsedValType = q.valuationType ? valuationTypeSchema.safeParse(q.valuationType) : null;
       const report = await generateStockReport({
         period: resolved.value,
         categoryCode: q.categoryCode,
@@ -1220,6 +1275,11 @@ export async function inventoryRoutes(app: FastifyInstance) {
         q: q.q,
         scope,
         allowRates: canUserViewRates(request.user),
+        valuationType: parsedValType?.success ? parsedValType.data : 'LATEST_PURCHASE_PRICE',
+        valuationFromDate:
+          q.valuationFromDate && /^\d{4}-\d{2}-\d{2}$/.test(q.valuationFromDate)
+            ? q.valuationFromDate
+            : undefined,
       });
 
       return reply.send(report);

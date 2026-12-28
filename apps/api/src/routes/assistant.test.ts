@@ -2,7 +2,17 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { voiceAssistantQuerySchema, voiceAssistantSpeakSchema } from '@jps/shared';
 import { buildApp } from '../app.js';
-import { formatTextForHumanSpeech, parseTranscriptionJson, wrapPcmAsWav } from '../lib/erpAssistantEngine.js';
+import {
+  extractTranscribePlainText,
+  formatTextForHumanSpeech,
+  getUserFirstName,
+  isCasualGreetingOrSmallTalk,
+  normalizeDomainTranscript,
+  parseAssistantJsonReply,
+  parseTranscriptionJson,
+  pickHumanPersonaCue,
+  wrapPcmAsWav,
+} from '../lib/erpAssistantEngine.js';
 import { prisma } from '../lib/prisma.js';
 
 describe('AI Voice & ERP Copilot Assistant Guardrails & RBAC', () => {
@@ -91,6 +101,64 @@ describe('AI Voice & ERP Copilot Assistant Guardrails & RBAC', () => {
         transcript: '',
       });
       assert.deepEqual(parseTranscriptionJson('not json'), { audible: false, transcript: '' });
+
+      // gemini-3.5-transcribe plain/audioTranscription extraction + domain phonetic cleanup
+      assert.deepEqual(
+        extractTranscribePlainText({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: 'Ramesh, store manager, aur Sakata inc ka current stock aur rate batao.',
+                    audioTranscription: {
+                      text: 'Ramesh, store manager, aur Sakata inc ka current stock aur rate batao.',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { audible: true, transcript: 'Ramesh, store manager, aur Sakata ink ka current stock aur rate batao.' }
+      );
+      assert.deepEqual(extractTranscribePlainText({ candidates: [{ finishReason: 'STOP' }] }), {
+        audible: false,
+        transcript: '',
+      });
+      assert.equal(normalizeDomainTranscript('bop bags ke total kitne vender on board hain'), 'BOPP bags ke total kitne vendor onboard hain');
+      assert.match(formatTextForHumanSpeech('BOPP WIP GSM PO GRN ₹500'), /B O P P.*W I P.*G S M.*P O.*G R N.*rupees 500/);
+
+      // Unclosed / truncated JSON fence salvage (prevents raw JSON ever leaking into UI or TTS)
+      const brokenJson = [
+        '```json',
+        '{',
+        '  "transcript": "Black ink ka kitna stock hai hamare pass?",',
+        '  "answer": "Hamare store mein total **121 Kg** black ink ka stock available hai.\\n1. **BLACK 1000**: 60 Kg",',
+        '  "speechSummary": "Boss, black ink ka total 121 kilo stock pada hai store mein.",',
+        '  "highlights": [',
+        '    { "label": "Total Black Ink", "value": "121 Kg" }',
+        '  ],',
+        '  "suggestedTab": "inventory"',
+      ].join('\n');
+      const salvaged = parseAssistantJsonReply(brokenJson);
+      assert.doesNotMatch(salvaged.answer, /"transcript"|"speechSummary"/);
+      assert.match(salvaged.answer, /121 Kg/);
+      assert.match(salvaged.answer, /\n1\. \*\*BLACK 1000\*\*/);
+      assert.equal(salvaged.speechSummary, 'Boss, black ink ka total 121 kilo stock pada hai store mein.');
+      assert.deepEqual(salvaged.highlights, [{ label: 'Total Black Ink', value: '121 Kg' }]);
+      assert.equal(salvaged.suggestedTab, 'inventory');
+
+      // Human conversational variety helpers (small-talk detection, first-name extraction, anti-repetition cues)
+      assert.equal(isCasualGreetingOrSmallTalk('Hey, how are you?'), true);
+      assert.equal(isCasualGreetingOrSmallTalk('Kaise ho bhai?'), true);
+      assert.equal(isCasualGreetingOrSmallTalk('Thanks a lot!'), true);
+      assert.equal(isCasualGreetingOrSmallTalk('Hey how are you, black ink stock batao'), false);
+      assert.equal(getUserFirstName('Manoj Admin (Owner)'), 'Manoj');
+      const cue = pickHumanPersonaCue(['I am doing great! Everything is running smoothly.'], 'Manoj');
+      assert.equal(cue.hinglishPhrases.length, 4);
+      assert.equal(cue.englishPhrases.length, 4);
+      assert.ok(cue.recentOpeners.some((o) => o.includes('I am doing great')));
     } finally {
       await app.close();
     }
@@ -284,6 +352,19 @@ describe('AI Voice & ERP Copilot Assistant Guardrails & RBAC', () => {
       assert.match(sj.answer, /Ramesh Store Manager/);
       assert.match(sj.answer, /STORE/);
       assert.match(sj.answer, /Masked/);
+
+      // 5. Pure casual small-talk must NOT dump stock data
+      const hiAsk = await app.inject({
+        method: 'POST',
+        url: '/api/v1/assistant/query',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { queryText: 'Hey, how are you?' },
+      });
+      assert.equal(hiAsk.statusCode, 200);
+      const hj = hiAsk.json();
+      assert.deepEqual(hj.toolsUsed, []);
+      assert.doesNotMatch(hj.answer, /Store Stock Summary/i);
+      assert.ok(hj.answer.length > 10);
     } finally {
       process.env.GEMINI_API_KEY = origEnvKey;
       (prisma.companyProfile as unknown as Record<string, unknown>).upsert = origProfileUpsert;

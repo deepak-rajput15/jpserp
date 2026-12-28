@@ -30,10 +30,12 @@ import {
 } from './erp/ErpFormKit';
 import {
   ERP_STICKY_THEAD_CLS,
+  ErpExcelButton,
   ErpTableCard,
   usePagination,
   type PaginationState,
 } from './erp/ErpTableKit';
+import { downloadExcelWorkbook, getExportDateStamp } from '../lib/excelExport';
 
 type DispatchTab = 'fg_stock' | 'convert_form' | 'challans' | 'dispatch_form' | 'liner_tracker';
 type BagStage = 'CUTTING' | 'STITCHING_LINER' | 'POUCH_MAKING' | 'BALE_PACKING';
@@ -906,6 +908,67 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                 >
                   Cutting / Stitching Runs ({filteredRuns.length})
                 </button>
+                <ErpExcelButton
+                  compact
+                  disabled={fgSubMode === 'bales' ? filteredBales.length === 0 : filteredRuns.length === 0}
+                  onClick={() => {
+                    if (fgSubMode === 'bales') {
+                      downloadExcelWorkbook({
+                        fileName: `JPS_FG_Bag_Bales_${getExportDateStamp()}.xlsx`,
+                        sheets: [
+                          {
+                            name: 'FG Bag Bales',
+                            title: 'JPS Cloud ERP — Active Finished Goods Bag Bales',
+                            subtitle: `Exported: ${getExportDateStamp()} · Total Bales: ${filteredBales.length}`,
+                            headers: ['S/N', 'Bale / Lot No', 'Date', 'SKU', 'Bag Name', 'Category', 'Party / Source', 'Remaining PCS', 'Remaining Net (kg)', 'Gross (kg)', 'Tare (kg)', 'Status'],
+                            rows: filteredBales.map((b, i) => [
+                              i + 1,
+                              b.rollNo,
+                              b.inwardDate.slice(0, 10),
+                              b.item.skuCode,
+                              b.item.displayName,
+                              b.item.category.name,
+                              b.vendor?.name || b.companyName || '',
+                              Number(b.remainingNos || 0),
+                              Number(b.remainingNetKg || 0),
+                              Number(b.grossKg || 0),
+                              Number(b.coreKg || 0),
+                              b.status,
+                            ]),
+                          },
+                        ],
+                      });
+                    } else {
+                      downloadExcelWorkbook({
+                        fileName: `JPS_Bag_Conversion_Runs_${getExportDateStamp()}.xlsx`,
+                        sheets: [
+                          {
+                            name: 'Conversion Runs',
+                            title: 'JPS Cloud ERP — Bag Conversion Runs',
+                            subtitle: `Exported: ${getExportDateStamp()} · Total Runs: ${filteredRuns.length}`,
+                            headers: ['S/N', 'Run Code', 'Date', 'Stage', 'Shift', 'Job Name', 'Party', 'FG Bag', 'Consumed (kg)', 'Output PCS', 'Bales', 'Net Wt (kg)', 'Wastage (kg)', 'By'],
+                            rows: filteredRuns.map((r, i) => [
+                              i + 1,
+                              r.runCode,
+                              r.runDate.slice(0, 10),
+                              r.stage,
+                              r.shift,
+                              r.jobName,
+                              r.party?.name || '',
+                              r.fgItem.displayName,
+                              Number(r.totalConsumeKg || 0),
+                              r.outputBagPcs,
+                              r.outputBales,
+                              Number(r.outputNetKg || 0),
+                              Number(r.wastageKg || 0),
+                              r.createdBy?.name || '',
+                            ]),
+                          },
+                        ],
+                      });
+                    }
+                  }}
+                />
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1448,6 +1511,37 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                     className="h-9 w-64 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
+                <ErpExcelButton
+                  compact
+                  disabled={filteredChallans.length === 0}
+                  onClick={() =>
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Dispatch_Challans_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'Dispatch Challans',
+                          title: 'JPS Cloud ERP — Customer Dispatch Challans',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total Challans: ${filteredChallans.length}`,
+                          headers: ['S/N', 'Challan No', 'Date', 'Customer', 'Transporter', 'Vehicle No', 'LR No', 'E-Way Bill', 'Total PCS', 'Bales', 'Net Wt (kg)', 'Remarks'],
+                          rows: filteredChallans.map((c, i) => [
+                            i + 1,
+                            c.challanNumber,
+                            c.dispatchDate.slice(0, 10),
+                            c.customerName,
+                            c.transporterName || '',
+                            c.vehicleNo || '',
+                            c.lrNo || '',
+                            c.ewayBillNo || '',
+                            Number(c.totalPcs || 0),
+                            Number(c.totalBales || 0),
+                            Number(c.totalNetKg || 0),
+                            c.remarks || '',
+                          ]),
+                        },
+                      ],
+                    })
+                  }
+                />
                 {canDispatch && (
                   <button
                     type="button"
@@ -1851,14 +1945,42 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                   Party-wise Liner Size & Grammage specifications imported from LINER sheet with live Buffer Target updates
                 </p>
               </div>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={linerSearch}
-                  onChange={(e) => setLinerSearch(e.target.value)}
-                  placeholder="Search Party, Code or Liner Size..."
-                  className="h-9 w-64 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={linerSearch}
+                    onChange={(e) => setLinerSearch(e.target.value)}
+                    placeholder="Search Party, Code or Liner Size..."
+                    className="h-9 w-64 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <ErpExcelButton
+                  compact
+                  disabled={filteredLiners.length === 0}
+                  onClick={() =>
+                    downloadExcelWorkbook({
+                      fileName: `JPS_Liner_Tracker_${getExportDateStamp()}.xlsx`,
+                      sheets: [
+                        {
+                          name: 'Liner Specs',
+                          title: 'JPS Cloud ERP — Customer Liner Order & Buffer Tracker',
+                          subtitle: `Exported: ${getExportDateStamp()} · Total Specs: ${filteredLiners.length}`,
+                          headers: ['S/N', 'Party Code', 'Customer', 'Liner Size', 'Weight (Gms)', 'Order Buffer (kg)', 'Notes'],
+                          rows: filteredLiners.map((l, i) => [
+                            i + 1,
+                            l.party?.partyCode || '',
+                            l.party?.name || '',
+                            l.sizeLabel,
+                            Number(l.weightGms || 0),
+                            Number(l.orderBufferKg || 0),
+                            l.notes || '',
+                          ]),
+                        },
+                      ],
+                    })
+                  }
                 />
               </div>
             </div>

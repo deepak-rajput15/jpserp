@@ -9,6 +9,32 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { createRateLimiter } from '../lib/rateLimit.js';
+
+const loginIpLimiter = createRateLimiter({
+  name: 'auth-login-ip',
+  max: 40,
+  windowMs: 60_000,
+  keyFn: (req) => req.ip || 'unknown',
+  errorMessage: 'Too many login attempts from this network. Please wait a minute.',
+});
+
+const loginAccountLimiter = createRateLimiter({
+  name: 'auth-login-acct',
+  max: 12,
+  windowMs: 60_000,
+  keyFn: (req) => {
+    const rawId =
+      req.body && typeof req.body === 'object' && 'identifier' in req.body
+        ? String((req.body as { identifier?: unknown }).identifier || '')
+        : '';
+    return `${req.ip || 'unknown'}:${rawId.trim().toLowerCase().slice(0, 64)}`;
+  },
+  errorMessage: 'Too many login attempts for this account. Please wait a minute.',
+});
+
+// Precomputed valid bcrypt hash used to equalize timing when user does not exist / is inactive
+const DUMMY_PASSWORD_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8lJ8y1f5fR4Y5J9n5k4V6l3G1c7K0i';
 
 function serializeSessionUser(user: {
   id: string;
@@ -62,7 +88,7 @@ function serializeSessionUser(user: {
 }
 
 export async function authRoutes(app: FastifyInstance) {
-  app.post('/api/v1/auth/login', async (request, reply) => {
+  app.post('/api/v1/auth/login', { preHandler: [loginIpLimiter, loginAccountLimiter] }, async (request, reply) => {
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid input', details: parsed.error.flatten() });
@@ -83,7 +109,8 @@ export async function authRoutes(app: FastifyInstance) {
     });
 
     if (!user || !user.isActive) {
-      return reply.status(401).send({ error: 'Invalid credentials or inactive account' });
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      return reply.status(401).send({ error: 'Invalid credentials' });
     }
 
     const valid = await bcrypt.compare(password, user.passwordHash);

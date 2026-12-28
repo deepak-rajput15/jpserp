@@ -2,11 +2,27 @@ import type { FastifyInstance } from 'fastify';
 import { GEMINI_2_5_FLASH_PRICING, voiceAssistantQuerySchema, voiceAssistantSpeakSchema } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { runErpVoiceAssistant, synthesizeErpSpeech } from '../lib/erpAssistantEngine.js';
+import { createRateLimiter } from '../lib/rateLimit.js';
+import { decryptSecret } from '../lib/secretCrypto.js';
 import { getOrSeedCompanyProfile } from './company.js';
+
+const assistantQueryLimiter = createRateLimiter({
+  name: 'assistant-query',
+  max: 20,
+  windowMs: 60_000,
+  errorMessage: 'AI Assistant rate limit reached (20 requests/min). Please wait briefly.',
+});
+
+const assistantSpeakLimiter = createRateLimiter({
+  name: 'assistant-speak',
+  max: 20,
+  windowMs: 60_000,
+  errorMessage: 'AI Voice playback limit reached (20 requests/min). Please wait briefly.',
+});
 
 function resolveAssistantGeminiKey(profileKey?: string | null) {
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
-  const dbKey = (profileKey || '').trim();
+  const dbKey = decryptSecret(profileKey);
   const activeKey = envKey || dbKey;
   const envUsdInr = Number(process.env.AI_USD_INR_RATE);
   return {
@@ -29,7 +45,7 @@ export async function assistantRoutes(app: FastifyInstance) {
     });
   });
 
-  app.post('/api/v1/assistant/query', { preHandler: [app.authenticate] }, async (request, reply) => {
+  app.post('/api/v1/assistant/query', { preHandler: [app.authenticate, assistantQueryLimiter] }, async (request, reply) => {
     const parsed = voiceAssistantQuerySchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });
@@ -58,7 +74,7 @@ export async function assistantRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post('/api/v1/assistant/speak', { preHandler: [app.authenticate] }, async (request, reply) => {
+  app.post('/api/v1/assistant/speak', { preHandler: [app.authenticate, assistantSpeakLimiter] }, async (request, reply) => {
     const parsed = voiceAssistantSpeakSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Validation failed', details: parsed.error.flatten() });

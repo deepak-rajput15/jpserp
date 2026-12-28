@@ -237,9 +237,11 @@ export async function ticketRoutes(app: FastifyInstance) {
     if (!existing) return reply.status(404).send({ error: 'Ticket not found' });
 
     const u = request.user;
-    const isManagerOrOwner = u.tier === 'TIER_1' || u.tier === 'TIER_2' || u.departmentCode === 'ACCOUNTS_ADMIN';
+    const isAdminOrAccounts = u.tier === 'TIER_1' || u.departmentCode === 'ACCOUNTS_ADMIN';
+    const isDeptManagerAllowed =
+      u.tier === 'TIER_2' && (!existing.targetDepartment || existing.targetDepartment === u.departmentCode);
     const isOwnerOfTicket = existing.createdById === u.userId || existing.assignedToId === u.userId;
-    if (!isManagerOrOwner && !isOwnerOfTicket) {
+    if (!isAdminOrAccounts && !isDeptManagerAllowed && !isOwnerOfTicket) {
       return reply.status(403).send({ error: 'Not authorized to update this ticket' });
     }
 

@@ -4,8 +4,8 @@ import {
   Bot,
   Loader2,
   Mic,
+  Play,
   Send,
-  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { VoiceAssistantVoice } from '@jps/shared';
 import { apiFetch, type SessionUser } from '../../lib/api';
+import { SiriOrbIcon } from './SiriOrbIcon';
 
 type VoicePersonaOption = VoiceAssistantVoice | 'browser';
 
@@ -25,6 +26,38 @@ const VOICE_PERSONAS: Array<{ id: VoicePersonaOption; label: string; shortLabel:
 ];
 
 const VOICE_STORAGE_KEY = 'jps_ai_voice_persona';
+const AUTO_STOP_STORAGE_KEY = 'jps_ai_auto_stop';
+const PREVIEW_MSG_ID = '__voice_preview__';
+
+const WORKLET_PROCESSOR_CODE = `
+class JpsPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buf = new Float32Array(2048);
+    this._offset = 0;
+  }
+  process(inputs) {
+    const channel = inputs[0] && inputs[0][0];
+    if (!channel || channel.length === 0) return true;
+    let srcPos = 0;
+    while (srcPos < channel.length) {
+      const space = this._buf.length - this._offset;
+      const take = Math.min(space, channel.length - srcPos);
+      this._buf.set(channel.subarray(srcPos, srcPos + take), this._offset);
+      this._offset += take;
+      srcPos += take;
+      if (this._offset >= this._buf.length) {
+        const out = this._buf;
+        this.port.postMessage(out, [out.buffer]);
+        this._buf = new Float32Array(2048);
+        this._offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('jps-pcm-capture', JpsPcmCaptureProcessor);
+`;
 
 export interface AssistantHighlight {
   label: string;
@@ -116,37 +149,76 @@ function encodeMonoWavFromFloat32(
   targetRate = 16000
 ): { blob: Blob; durationSec: number; rms: number; peak: number } {
   const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
-  const merged = new Float32Array(totalLen);
+  const rawMerged = new Float32Array(totalLen);
   let offset = 0;
   for (const c of chunks) {
-    merged.set(c, offset);
+    rawMerged.set(c, offset);
     offset += c.length;
   }
 
+  // 1. Measure raw peak & RMS before trimming
   let sumSq = 0;
   let peak = 0;
-  for (let i = 0; i < merged.length; i++) {
-    const s = merged[i];
+  for (let i = 0; i < rawMerged.length; i++) {
+    const s = rawMerged[i];
     sumSq += s * s;
     const abs = Math.abs(s);
     if (abs > peak) peak = abs;
   }
-  const rms = merged.length > 0 ? Math.sqrt(sumSq / merged.length) : 0;
+  const rms = rawMerged.length > 0 ? Math.sqrt(sumSq / rawMerged.length) : 0;
 
-  // Anti-aliased block-average downsample to clean 16kHz mono 16-bit PCM for accurate Gemini ASR
+  // 2. Leading/trailing silence trimming (20ms frames, keep 120ms padding so edges stay crisp)
+  const frameSize = Math.max(1, Math.round(inputSampleRate * 0.02));
+  const padSamples = Math.round(inputSampleRate * 0.12);
+  const silenceThr = Math.max(0.008, peak * 0.06);
+  let firstActive = 0;
+  let lastActive = rawMerged.length;
+
+  if (peak >= 0.015) {
+    for (let pos = 0; pos < rawMerged.length; pos += frameSize) {
+      const end = Math.min(rawMerged.length, pos + frameSize);
+      let frameSumSq = 0;
+      for (let j = pos; j < end; j++) frameSumSq += rawMerged[j] * rawMerged[j];
+      if (Math.sqrt(frameSumSq / (end - pos)) >= silenceThr) {
+        firstActive = Math.max(0, pos - padSamples);
+        break;
+      }
+    }
+    for (let pos = rawMerged.length; pos > firstActive; pos -= frameSize) {
+      const start = Math.max(firstActive, pos - frameSize);
+      let frameSumSq = 0;
+      for (let j = start; j < pos; j++) frameSumSq += rawMerged[j] * rawMerged[j];
+      if (Math.sqrt(frameSumSq / (pos - start)) >= silenceThr) {
+        lastActive = Math.min(rawMerged.length, pos + padSamples);
+        break;
+      }
+    }
+  }
+
+  const trimmed = lastActive > firstActive ? rawMerged.subarray(firstActive, lastActive) : rawMerged;
+
+  // 3. Soft gain normalization for quiet speakers (up to 4x gain, prevents clipping)
+  let trimmedPeak = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const abs = Math.abs(trimmed[i]);
+    if (abs > trimmedPeak) trimmedPeak = abs;
+  }
+  const gain = trimmedPeak > 0.02 ? Math.min(4.0, Math.max(1.0, 0.78 / trimmedPeak)) : 1.0;
+
+  // 4. Anti-aliased block-average downsample to clean 16kHz mono 16-bit PCM for Gemini ASR
   const ratio = inputSampleRate / targetRate;
-  const outLen = Math.max(1, Math.floor(merged.length / ratio));
+  const outLen = Math.max(1, Math.floor(trimmed.length / ratio));
   const pcm16 = new Int16Array(outLen);
   for (let i = 0; i < outLen; i++) {
     const start = Math.floor(i * ratio);
-    const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+    const end = Math.min(trimmed.length, Math.floor((i + 1) * ratio));
     let acc = 0;
     let count = 0;
     for (let j = start; j < end; j++) {
-      acc += merged[j];
+      acc += trimmed[j];
       count++;
     }
-    const sample = Math.max(-1, Math.min(1, count > 0 ? acc / count : 0));
+    const sample = Math.max(-1, Math.min(1, (count > 0 ? acc / count : 0) * gain));
     pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
   }
 
@@ -172,7 +244,7 @@ function encodeMonoWavFromFloat32(
 
   return {
     blob: new Blob([buffer], { type: 'audio/wav' }),
-    durationSec: merged.length / inputSampleRate,
+    durationSec: trimmed.length / inputSampleRate,
     rms,
     peak,
   };
@@ -292,13 +364,20 @@ export function ErpVoiceAssistantPanel({
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState<AssistantChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState<'query' | 'voice'>('query');
   const [error, setError] = useState<string | null>(null);
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
+  const [micReady, setMicReady] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [autoSpeak, setAutoSpeak] = useState(true);
+  const [autoStop, setAutoStop] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem(AUTO_STOP_STORAGE_KEY) !== 'false';
+  });
+  const [autoStopRemainingSec, setAutoStopRemainingSec] = useState<number | null>(null);
   const [voicePersona, setVoicePersona] = useState<VoicePersonaOption>(() => {
     if (typeof window === 'undefined') return 'Aoede';
     const saved = window.localStorage.getItem(VOICE_STORAGE_KEY) as VoicePersonaOption | null;
@@ -311,6 +390,12 @@ export function ErpVoiceAssistantPanel({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const workletUrlRef = useRef<string | null>(null);
+  const workletReadyRef = useRef(false);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const micSessionIdRef = useRef(0);
+  const lastAutoStopShownRef = useRef<number | null>(null);
   const pcmChunksRef = useRef<Float32Array[]>([]);
   const sampleRateRef = useRef(16000);
   const timerRef = useRef<number | null>(null);
@@ -318,6 +403,15 @@ export function ErpVoiceAssistantPanel({
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
   const speechSeqRef = useRef(0);
+  const autoStopRef = useRef(autoStop);
+  autoStopRef.current = autoStop;
+  const vadStateRef = useRef({
+    speechStartedAt: 0,
+    speechActiveMs: 0,
+    lastLoudAt: 0,
+    stopping: false,
+  });
+  const lastUiMeterUpdateRef = useRef(0);
 
   function revokeAllCachedAudio() {
     for (const url of audioCacheRef.current.values()) {
@@ -340,6 +434,15 @@ export function ErpVoiceAssistantPanel({
       stopSpeech();
       cleanupRecordingRefs();
       revokeAllCachedAudio();
+      if (workletUrlRef.current) {
+        URL.revokeObjectURL(workletUrlRef.current);
+        workletUrlRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => null);
+        audioCtxRef.current = null;
+      }
+      workletReadyRef.current = false;
     };
   }, []);
 
@@ -463,10 +566,20 @@ export function ErpVoiceAssistantPanel({
   }
 
   function cleanupRecordingRefs() {
+    micSessionIdRef.current += 1;
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    try {
+      if (workletNodeRef.current) {
+        workletNodeRef.current.port.onmessage = null;
+        workletNodeRef.current.disconnect();
+      }
+    } catch {
+      // ignore
+    }
+    workletNodeRef.current = null;
     try {
       processorNodeRef.current?.disconnect();
     } catch {
@@ -477,11 +590,17 @@ export function ErpVoiceAssistantPanel({
     } catch {
       // ignore
     }
+    try {
+      silentGainRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
     processorNodeRef.current = null;
     sourceNodeRef.current = null;
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => null);
-      audioCtxRef.current = null;
+    silentGainRef.current = null;
+    // Keep AudioContext + compiled AudioWorklet cached/suspended for instant next click
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => null);
     }
     if (mediaStreamRef.current) {
       for (const track of mediaStreamRef.current.getTracks()) {
@@ -489,7 +608,10 @@ export function ErpVoiceAssistantPanel({
       }
       mediaStreamRef.current = null;
     }
+    lastAutoStopShownRef.current = null;
+    setMicReady(false);
     setMicLevel(0);
+    setAutoStopRemainingSec(null);
   }
 
   async function sendAssistantQuery(opts: {
@@ -515,13 +637,15 @@ export function ErpVoiceAssistantPanel({
       },
     ]);
     if (!opts.isVoice) setInputText('');
+    setLoadingPhase('query');
     setLoading(true);
+    const reqSeqId = speechSeqRef.current;
 
     try {
       // Do NOT leak old chat turns into voice audio requests; only pass recent context cleanly for text follow-ups
       const historyPayload = messages
         .filter((m) => m.mode !== 'AUDIO_UNCLEAR')
-        .slice(-4)
+        .slice(-6)
         .map((m) => ({
           role: m.role,
           text: m.role === 'user' ? m.transcript || m.text : m.speechSummary || m.text.slice(0, 450),
@@ -549,9 +673,11 @@ export function ErpVoiceAssistantPanel({
         }),
       });
 
-      const assistantId = `a-${Date.now()}`;
-      setMessages((prev) => [
-        ...prev.map((m) => {
+      if (speechSeqRef.current !== reqSeqId) return;
+
+      // Update the user's bubble with verified transcript immediately, while holding text answer until voice is ready
+      setMessages((prev) =>
+        prev.map((m) => {
           if (m.id !== tempUserId) return m;
           if (res.mode === 'AUDIO_UNCLEAR') {
             return { ...m, text: '(Awaaz saaf capture nahi hui — retry karein)' };
@@ -560,7 +686,47 @@ export function ErpVoiceAssistantPanel({
             return { ...m, text: res.transcript, transcript: res.transcript };
           }
           return m;
-        }),
+        })
+      );
+
+      const assistantId = `a-${Date.now()}`;
+      const shouldWaitForNeuralVoice =
+        autoSpeak &&
+        Boolean(res.speechSummary) &&
+        res.mode !== 'AUDIO_UNCLEAR' &&
+        voicePersona !== 'browser';
+
+      let preparedAudioUrl: string | null = null;
+      let fallbackToBrowser = false;
+
+      if (shouldWaitForNeuralVoice) {
+        setLoadingPhase('voice');
+        try {
+          const audioRes = await apiFetch<{
+            audioBase64: string;
+            mimeType: string;
+            voiceName: VoiceAssistantVoice;
+          }>('/api/v1/assistant/speak', {
+            method: 'POST',
+            body: JSON.stringify({
+              text: res.speechSummary,
+              voiceName: voicePersona,
+            }),
+          });
+          if (speechSeqRef.current !== reqSeqId) return;
+          preparedAudioUrl = base64ToAudioBlobUrl(audioRes.audioBase64, audioRes.mimeType);
+          audioCacheRef.current.set(`${assistantId}:${voicePersona}`, preparedAudioUrl);
+        } catch {
+          if (speechSeqRef.current !== reqSeqId) return;
+          fallbackToBrowser = true;
+        }
+      }
+
+      if (speechSeqRef.current !== reqSeqId) return;
+
+      // Reveal text answer AND start audio playback at the exact same moment
+      setMessages((prev) => [
+        ...prev,
         {
           id: assistantId,
           role: 'assistant',
@@ -576,14 +742,54 @@ export function ErpVoiceAssistantPanel({
         },
       ]);
 
-      if (autoSpeak && res.speechSummary && res.mode !== 'AUDIO_UNCLEAR') {
-        speakText(assistantId, res.speechSummary);
+      if (preparedAudioUrl) {
+        playAudioUrl(assistantId, preparedAudioUrl, reqSeqId);
+      } else if (
+        autoSpeak &&
+        res.speechSummary &&
+        res.mode !== 'AUDIO_UNCLEAR' &&
+        (voicePersona === 'browser' || fallbackToBrowser)
+      ) {
+        speakWithBrowserVoice(assistantId, res.speechSummary, reqSeqId);
       }
     } catch (err) {
+      if (speechSeqRef.current !== reqSeqId) return;
       setError(err instanceof Error ? err.message : 'Assistant failed to answer');
     } finally {
-      setLoading(false);
+      if (speechSeqRef.current === reqSeqId) {
+        setLoading(false);
+        setLoadingPhase('query');
+      }
     }
+  }
+
+  async function ensureAudioEngine(): Promise<AudioContext> {
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    let ctx = audioCtxRef.current;
+    if (!ctx || ctx.state === 'closed') {
+      ctx = new AudioCtx({ latencyHint: 'interactive' });
+      audioCtxRef.current = ctx;
+      workletReadyRef.current = false;
+    }
+    sampleRateRef.current = ctx.sampleRate || 48000;
+
+    if (!workletReadyRef.current && typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
+      try {
+        if (!workletUrlRef.current) {
+          const blob = new Blob([WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
+          workletUrlRef.current = URL.createObjectURL(blob);
+        }
+        await ctx.audioWorklet.addModule(workletUrlRef.current);
+        workletReadyRef.current = true;
+      } catch {
+        workletReadyRef.current = false;
+      }
+    }
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx;
   }
 
   async function startVoiceRecording() {
@@ -595,61 +801,127 @@ export function ErpVoiceAssistantPanel({
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      mediaStreamRef.current = stream;
-      pcmChunksRef.current = [];
+    const sessionId = micSessionIdRef.current + 1;
+    micSessionIdRef.current = sessionId;
+    pcmChunksRef.current = [];
+    lastAutoStopShownRef.current = null;
+    vadStateRef.current = {
+      speechStartedAt: 0,
+      speechActiveMs: 0,
+      lastLoudAt: 0,
+      stopping: false,
+    };
 
-      const AudioCtx =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
+    // Show listening banner immediately on click frame (zero perceived lag)
+    setRecording(true);
+    setMicReady(false);
+    setRecordSeconds(0);
+    setAutoStopRemainingSec(null);
+
+    try {
+      // Parallelize hardware mic acquisition + AudioContext/Worklet warmup
+      const [stream, ctx] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        }),
+        ensureAudioEngine(),
+      ]);
+
+      // User cancelled while mic was still opening
+      if (micSessionIdRef.current !== sessionId) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
       }
+
+      mediaStreamRef.current = stream;
       sampleRateRef.current = ctx.sampleRate || 48000;
 
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
 
-      // Capture raw lossless Float32 samples (no Opus chunk truncation, no Web Speech mic conflict)
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      processorNodeRef.current = processor;
+      const handlePcmBlock = (samples: Float32Array) => {
+        if (vadStateRef.current.stopping || micSessionIdRef.current !== sessionId) return;
+        pcmChunksRef.current.push(samples);
 
-      processor.onaudioprocess = (ev) => {
-        const input = ev.inputBuffer.getChannelData(0);
-        const copy = new Float32Array(input.length);
-        copy.set(input);
-        pcmChunksRef.current.push(copy);
-
-        // Compute live RMS level for visual mic meter
         let sumSq = 0;
-        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-        const rms = Math.sqrt(sumSq / Math.max(1, input.length));
-        setMicLevel(Math.min(100, Math.round(rms * 380)));
+        for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+        const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+        const now = performance.now();
+
+        if (now - lastUiMeterUpdateRef.current >= 70) {
+          lastUiMeterUpdateRef.current = now;
+          setMicLevel(Math.min(100, Math.round(rms * 380)));
+        }
+
+        // Hands-free VAD: trigger auto-stop after 1.6s of silence once real speech (>=180ms) occurred
+        const frameMs = (samples.length / Math.max(1, sampleRateRef.current)) * 1000;
+        const vad = vadStateRef.current;
+        if (rms >= 0.025) {
+          vad.speechActiveMs += frameMs;
+          vad.lastLoudAt = now;
+          if (!vad.speechStartedAt && vad.speechActiveMs >= 180) {
+            vad.speechStartedAt = now;
+          }
+          if (lastAutoStopShownRef.current !== null) {
+            lastAutoStopShownRef.current = null;
+            setAutoStopRemainingSec(null);
+          }
+        } else if (autoStopRef.current && vad.speechStartedAt > 0 && vad.lastLoudAt > 0) {
+          const silentMs = now - vad.lastLoudAt;
+          if (silentMs >= 1600) {
+            vad.stopping = true;
+            void stopAndSendVoice();
+          } else if (silentMs >= 350) {
+            const rem = Math.max(0.1, Number(((1600 - silentMs) / 1000).toFixed(1)));
+            if (lastAutoStopShownRef.current !== rem) {
+              lastAutoStopShownRef.current = rem;
+              setAutoStopRemainingSec(rem);
+            }
+          }
+        }
       };
 
-      // Route through muted gain node so ScriptProcessor executes without playing mic echo
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(ctx.destination);
+      silentGainRef.current = silentGain;
 
-      setRecording(true);
-      setRecordSeconds(0);
+      if (workletReadyRef.current && typeof AudioWorkletNode !== 'undefined') {
+        const node = new AudioWorkletNode(ctx, 'jps-pcm-capture');
+        node.port.onmessage = (ev) => {
+          if (ev.data instanceof Float32Array) {
+            handlePcmBlock(ev.data);
+          }
+        };
+        workletNodeRef.current = node;
+        source.connect(node);
+        node.connect(silentGain);
+        silentGain.connect(ctx.destination);
+      } else {
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        processorNodeRef.current = processor;
+        processor.onaudioprocess = (ev) => {
+          const input = ev.inputBuffer.getChannelData(0);
+          const copy = new Float32Array(input.length);
+          copy.set(input);
+          handlePcmBlock(copy);
+        };
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(ctx.destination);
+      }
+
+      setMicReady(true);
       timerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => s + 1);
       }, 1000);
     } catch (err) {
       cleanupRecordingRefs();
+      setRecording(false);
       setError(
         err instanceof Error && err.name === 'NotAllowedError'
           ? 'Microphone permission denied. Please allow mic access in Chrome site settings.'
@@ -716,9 +988,12 @@ export function ErpVoiceAssistantPanel({
       {/* Copilot Header */}
       <div className="px-3.5 py-2.5 bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 text-white flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-            <Sparkles className="w-4 h-4 text-amber-200" />
-          </div>
+          <SiriOrbIcon
+            size={32}
+            recording={recording}
+            loading={loading || Boolean(loadingAudioMsgId)}
+            speaking={Boolean(speakingMsgId)}
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h2 className="text-[13px] font-bold tracking-tight">JPS AI Voice Copilot</h2>
@@ -753,6 +1028,31 @@ export function ErpVoiceAssistantPanel({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (speakingMsgId === PREVIEW_MSG_ID || loadingAudioMsgId === PREVIEW_MSG_ID) {
+                stopSpeech();
+              } else {
+                void speakText(
+                  PREVIEW_MSG_ID,
+                  'Namaste! Main aapka JPS ERP voice assistant hoon. Stock, rate, order ya report kuch bhi pooch sakte hain.'
+                );
+              }
+            }}
+            className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 cursor-pointer"
+            title="Preview selected voice"
+            aria-label="Preview selected voice"
+          >
+            {loadingAudioMsgId === PREVIEW_MSG_ID ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : speakingMsgId === PREVIEW_MSG_ID ? (
+              <Square className="w-2.5 h-2.5 fill-current" />
+            ) : (
+              <Play className="w-3 h-3 fill-current" />
+            )}
+          </button>
 
           <button
             type="button"
@@ -925,7 +1225,9 @@ export function ErpVoiceAssistantPanel({
             {loading && (
               <div className="rounded-xl p-3 bg-white border border-indigo-200 flex items-center gap-2 text-xs text-indigo-700 font-medium">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Querying live ERP stock, orders, rates &amp; reports...
+                {loadingPhase === 'voice'
+                  ? 'Preparing natural voice & answer...'
+                  : 'Querying live ERP stock, orders, rates & reports...'}
               </div>
             )}
             <div ref={threadBottomRef} />
@@ -942,10 +1244,16 @@ export function ErpVoiceAssistantPanel({
         {recording ? (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-3 h-3 rounded-full bg-rose-600 animate-ping shrink-0" />
+              <span
+                className={`w-3 h-3 rounded-full shrink-0 ${
+                  micReady ? 'bg-rose-600 animate-ping' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
               <div className="min-w-0 space-y-1">
                 <div className="text-xs font-bold text-rose-900">
-                  Listening... {fmtTimer} — Speak clearly in Hindi, Hinglish, or English
+                  {micReady
+                    ? `Listening... ${fmtTimer} — Speak now!`
+                    : 'Starting mic... hold on'}
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="flex items-end gap-0.5 h-3.5 w-24">
@@ -964,12 +1272,35 @@ export function ErpVoiceAssistantPanel({
                     })}
                   </div>
                   <span className="text-[11px] font-medium text-rose-700">
-                    {micLevel > 12 ? 'Voice detected (HD 16kHz WAV)' : 'Waiting for voice...'}
+                    {autoStopRemainingSec != null
+                      ? `Auto-sending in ${autoStopRemainingSec.toFixed(1)}s...`
+                      : micLevel > 12
+                      ? 'Voice detected (HD trimmed WAV)'
+                      : 'Waiting for voice...'}
                   </span>
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoStop;
+                  setAutoStop(next);
+                  setAutoStopRemainingSec(null);
+                  if (typeof window !== 'undefined') {
+                    window.localStorage.setItem(AUTO_STOP_STORAGE_KEY, String(next));
+                  }
+                }}
+                className={`px-2 py-1.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                  autoStop
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-white border-slate-300 text-slate-500'
+                }`}
+                title="Automatically send when you finish speaking"
+              >
+                Auto {autoStop ? 'ON' : 'OFF'}
+              </button>
               <button
                 type="button"
                 onClick={cancelVoice}
@@ -989,34 +1320,37 @@ export function ErpVoiceAssistantPanel({
           </div>
         ) : (
           <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={startVoiceRecording}
-              className="h-10 px-3.5 rounded-xl bg-gradient-to-r from-rose-600 to-orange-500 hover:from-rose-700 hover:to-orange-600 disabled:opacity-50 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              title="Click to ask by voice (Hindi / Hinglish / English)"
-            >
-              <Mic className="w-4 h-4" />
-              <span>Voice Ask</span>
-            </button>
-
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               disabled={loading}
-              placeholder="Ask anything: stock, rates, total vendors, customer order ETA, 30-day average..."
+              placeholder="Type or tap mic to ask about stock, rates, orders, staff..."
               className="flex-1 h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none"
             />
 
-            <button
-              type="submit"
-              disabled={loading || !inputText.trim()}
-              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Ask AI</span>
-            </button>
+            {inputText.trim() ? (
+              <button
+                type="submit"
+                disabled={loading}
+                className="h-10 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-all"
+                title="Send question to JPS AI"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Ask AI</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={startVoiceRecording}
+                className="h-10 px-3.5 rounded-xl bg-gradient-to-r from-rose-600 to-orange-500 hover:from-rose-700 hover:to-orange-600 disabled:opacity-50 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-all"
+                title="Tap to speak in Hindi, Hinglish, or English"
+              >
+                <Mic className="w-4 h-4" />
+                <span>Voice Ask</span>
+              </button>
+            )}
           </form>
         )}
       </div>

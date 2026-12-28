@@ -537,7 +537,9 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
 
       return reply
         .header('Content-Type', 'application/pdf')
-        .header('Content-Disposition', `${disposition}; filename="${filename}"`)
+        .header('Content-Disposition', `${disposition}; filename="${filename.replace(/["'\r\n/\\]/g, '')}"`)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "sandbox; default-src 'none'; object-src 'self'")
         .header('Content-Length', buffer.length)
         .send(buffer);
     }
@@ -765,8 +767,16 @@ export async function purchaseOrderRoutes(app: FastifyInstance) {
         );
 
         for (const entry of linesToReceive) {
-          if (!lineStateMap.has(entry.poItemId)) {
+          const line = lineStateMap.get(entry.poItemId);
+          if (!line) {
             return { errorStatus: 404, errorMsg: `PO line item not found: ${entry.poItemId}` };
+          }
+          const openQty = Math.max(0, Number((line.orderedQtyNum - line.receivedQtyNum).toFixed(3)));
+          if (entry.qtyReceived > openQty + 0.0001) {
+            return {
+              errorStatus: 409,
+              errorMsg: `Over-receipt blocked on PO line #${line.s_no}: requested ${entry.qtyReceived}, pending balance is ${openQty}.`,
+            };
           }
         }
 
