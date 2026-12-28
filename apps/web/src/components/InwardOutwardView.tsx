@@ -4,8 +4,10 @@ import {
   DEPARTMENT_LABELS,
   KEY_CATEGORIES,
   getCategorySubTypeConfig,
+  getInkCompanyOptions,
   hasPermission,
   matchesCategorySubType,
+  matchesInkCompany,
   type DepartmentCode,
 } from '@jps/shared';
 import {
@@ -224,6 +226,7 @@ interface PartyOption {
   id: string;
   name: string;
   partyCode: string;
+  roles?: string[];
   suppliedCategories?: string[];
 }
 
@@ -265,6 +268,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   const [subTab, setSubTab] = useState<SubTab>('stock');
   const [stockMode, setStockMode] = useState<'units' | 'summary'>('units');
   const [stockCatCode, setStockCatCode] = useState('');
+  const [stockInkCompany, setStockInkCompany] = useState('ALL');
   const [stockSubType, setStockSubType] = useState('ALL');
   const [search, setSearch] = useState('');
   const [onlyWithStock, setOnlyWithStock] = useState(true);
@@ -291,6 +295,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   // Inward form
   const [inCatCode, setInCatCode] = useState('PLASTIC_FILM');
+  const [inInkCompany, setInInkCompany] = useState('ALL');
   const [inSubType, setInSubType] = useState('ALL');
   const [inItemId, setInItemId] = useState('');
   const [inDate, setInDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -316,6 +321,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
   const [activeOutwardUnits, setActiveOutwardUnits] = useState<StockUnitRow[]>([]);
   const [outCatCode, setOutCatCode] = useState('ALL');
+  const [outInkCompany, setOutInkCompany] = useState('ALL');
   const [outSubType, setOutSubType] = useState('ALL');
   const [outItemId, setOutItemId] = useState('');
   const [outRollSelections, setOutRollSelections] = useState<Record<string, OutwardRollPick>>({});
@@ -434,9 +440,29 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
 
   const allGroupedCategoryStock = stockCatCode ? buildGroupedUnits(units) : [];
+  const stockInkCompanyOptions =
+    stockCatCode === 'INK' ? getInkCompanyOptions(manufacturers) : [];
+  const stockInkCompanyCounts: Record<string, number> = {};
+  if (stockCatCode === 'INK') {
+    for (const comp of stockInkCompanyOptions) {
+      stockInkCompanyCounts[comp] =
+        stockMode === 'units'
+          ? allGroupedCategoryStock.filter((g) => matchesInkCompany(g.item.attributes, comp)).length
+          : stockRows.filter((r) => matchesInkCompany(r.attributes, comp)).length;
+    }
+  }
+  const companyScopedGroupedStock =
+    stockCatCode === 'INK' && stockInkCompany !== 'ALL'
+      ? allGroupedCategoryStock.filter((g) => matchesInkCompany(g.item.attributes, stockInkCompany))
+      : allGroupedCategoryStock;
+  const companyScopedMatrixRows =
+    stockCatCode === 'INK' && stockInkCompany !== 'ALL'
+      ? stockRows.filter((r) => matchesInkCompany(r.attributes, stockInkCompany))
+      : stockRows;
+
   const groupedActiveStock =
     stockSubTypeConfig && stockSubType !== 'ALL'
-      ? allGroupedCategoryStock.filter((g) =>
+      ? companyScopedGroupedStock.filter((g) =>
         matchesCategorySubType(
           g.item.attributes,
           stockSubTypeConfig.categoryCode,
@@ -444,11 +470,11 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           stockSubType
         )
       )
-      : allGroupedCategoryStock;
+      : companyScopedGroupedStock;
   const filteredMatrixRows = !stockCatCode
     ? []
     : stockSubTypeConfig && stockSubType !== 'ALL'
-      ? stockRows.filter((r) =>
+      ? companyScopedMatrixRows.filter((r) =>
         matchesCategorySubType(
           r.attributes,
           stockSubTypeConfig.categoryCode,
@@ -456,14 +482,14 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           stockSubType
         )
       )
-      : stockRows;
+      : companyScopedMatrixRows;
 
   const stockSubTypeCounts: Record<string, number> = {};
   if (stockSubTypeConfig) {
     for (const opt of stockSubTypeConfig.options) {
       stockSubTypeCounts[opt] =
         stockMode === 'units'
-          ? allGroupedCategoryStock.filter((g) =>
+          ? companyScopedGroupedStock.filter((g) =>
             matchesCategorySubType(
               g.item.attributes,
               stockSubTypeConfig.categoryCode,
@@ -471,7 +497,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
               opt
             )
           ).length
-          : stockRows.filter((r) =>
+          : companyScopedMatrixRows.filter((r) =>
             matchesCategorySubType(
               r.attributes,
               stockSubTypeConfig.categoryCode,
@@ -693,18 +719,30 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
 
   const inCatItems = allItems.filter((i) => i.category.code === inCatCode);
+  const inInkCompanyOptions =
+    inCatCode === 'INK' ? getInkCompanyOptions(manufacturers) : [];
+  const inInkCompanyCounts: Record<string, number> = {};
+  if (inCatCode === 'INK') {
+    for (const comp of inInkCompanyOptions) {
+      inInkCompanyCounts[comp] = inCatItems.filter((it) => matchesInkCompany(it.attributes, comp)).length;
+    }
+  }
+  const inCompanyItems =
+    inCatCode === 'INK' && inInkCompany !== 'ALL'
+      ? inCatItems.filter((it) => matchesInkCompany(it.attributes, inInkCompany))
+      : inCatItems;
   const inSubTypeConfig = getCategorySubTypeConfig(inCatCode);
   const inSubTypeCounts: Record<string, number> = {};
   if (inSubTypeConfig) {
     for (const opt of inSubTypeConfig.options) {
-      inSubTypeCounts[opt] = inCatItems.filter((it) =>
+      inSubTypeCounts[opt] = inCompanyItems.filter((it) =>
         matchesCategorySubType(it.attributes, inSubTypeConfig.categoryCode, inSubTypeConfig.fieldKey, opt)
       ).length;
     }
   }
   const inFilteredItems = (
     inSubTypeConfig && inSubType !== 'ALL'
-      ? inCatItems.filter((it) =>
+      ? inCompanyItems.filter((it) =>
         matchesCategorySubType(
           it.attributes,
           inSubTypeConfig.categoryCode,
@@ -712,7 +750,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           inSubType
         )
       )
-      : inCatItems
+      : inCompanyItems
   ).map((i) => ({
     value: i.id,
     label: i.displayName,
@@ -808,10 +846,22 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     outCatCode === 'ALL'
       ? activeOutwardUnits
       : activeOutwardUnits.filter((u) => u.item.category.code === outCatCode);
+  const outInkCompanyOptions =
+    outCatCode === 'INK' ? getInkCompanyOptions(manufacturers) : [];
+  const outInkCompanyCounts: Record<string, number> = {};
+  if (outCatCode === 'INK') {
+    for (const comp of outInkCompanyOptions) {
+      outInkCompanyCounts[comp] = outUnitsByCat.filter((u) => matchesInkCompany(u.item.attributes, comp)).length;
+    }
+  }
+  const outUnitsByCompany =
+    outCatCode === 'INK' && outInkCompany !== 'ALL'
+      ? outUnitsByCat.filter((u) => matchesInkCompany(u.item.attributes, outInkCompany))
+      : outUnitsByCat;
   const outSubTypeCounts: Record<string, number> = {};
   if (outSubTypeConfig) {
     for (const opt of outSubTypeConfig.options) {
-      outSubTypeCounts[opt] = outUnitsByCat.filter((u) =>
+      outSubTypeCounts[opt] = outUnitsByCompany.filter((u) =>
         matchesCategorySubType(
           u.item.attributes,
           outSubTypeConfig.categoryCode,
@@ -823,7 +873,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
   }
   const outUnitsBySubType =
     outSubTypeConfig && outSubType !== 'ALL'
-      ? outUnitsByCat.filter((u) =>
+      ? outUnitsByCompany.filter((u) =>
         matchesCategorySubType(
           u.item.attributes,
           outSubTypeConfig.categoryCode,
@@ -831,7 +881,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
           outSubType
         )
       )
-      : outUnitsByCat;
+      : outUnitsByCompany;
 
   const outItemGroupMap = new Map<
     string,
@@ -1106,6 +1156,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
     if (!first) return;
     setBanner(null);
     setOutCatCode(first.item.category.code);
+    setOutInkCompany('ALL');
     setOutSubType('ALL');
     setOutItemId(first.item.id);
     setOutRollSelections(
@@ -1177,6 +1228,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
 
   function handleInCategoryChange(nextCatCode: string) {
     setInCatCode(nextCatCode);
+    setInInkCompany('ALL');
     setInSubType('ALL');
     setInItemId('');
     setShowAllInVendors(false);
@@ -1676,6 +1728,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 value={stockCatCode}
                 onChange={(e) => {
                   setStockCatCode(e.target.value);
+                  setStockInkCompany('ALL');
                   setStockSubType('ALL');
                 }}
                 wrapperClassName="min-w-[165px] max-w-[205px]"
@@ -1685,6 +1738,28 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   <option key={c.code} value={c.code}>{c.name}</option>
                 ))}
               </ErpSelect>
+              {stockCatCode === 'INK' && (
+                <ErpSelect
+                  uiSize="sm"
+                  value={stockInkCompany}
+                  onChange={(e) => {
+                    setStockInkCompany(e.target.value);
+                    setStockSubType('ALL');
+                    unitsPagination.resetPage();
+                    matrixPagination.resetPage();
+                  }}
+                  wrapperClassName="min-w-[135px] max-w-[170px]"
+                >
+                  <option value="ALL">
+                    All Company ({stockMode === 'units' ? allGroupedCategoryStock.length : stockRows.length})
+                  </option>
+                  {stockInkCompanyOptions.map((comp) => (
+                    <option key={comp} value={comp}>
+                      {comp} ({stockInkCompanyCounts[comp] ?? 0})
+                    </option>
+                  ))}
+                </ErpSelect>
+              )}
               {stockSubTypeConfig && (
                 <ErpSelect
                   uiSize="sm"
@@ -1697,7 +1772,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   wrapperClassName="min-w-[140px] max-w-[180px]"
                 >
                   <option value="ALL">
-                    All {stockSubTypeConfig.label} ({stockMode === 'units' ? allGroupedCategoryStock.length : stockRows.length})
+                    All {stockSubTypeConfig.label} ({stockMode === 'units' ? companyScopedGroupedStock.length : companyScopedMatrixRows.length})
                   </option>
                   {stockSubTypeConfig.options.map((opt) => (
                     <option key={opt} value={opt}>
@@ -2050,6 +2125,33 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   </ErpSelect>
                 </ErpField>
 
+                {inCatCode === 'INK' && (
+                  <ErpField label="Ink Company" className="md:col-span-2">
+                    <ErpSelect
+                      value={inInkCompany}
+                      onChange={(e) => {
+                        const nextComp = e.target.value;
+                        setInInkCompany(nextComp);
+                        setInSubType('ALL');
+                        if (nextComp !== 'ALL' && inItemId) {
+                          const cur = inCatItems.find((x) => x.id === inItemId);
+                          if (cur && !matchesInkCompany(cur.attributes, nextComp)) {
+                            setInItemId('');
+                          }
+                        }
+                      }}
+                      className="!h-9 !text-xs"
+                    >
+                      <option value="ALL">All ({inCatItems.length})</option>
+                      {inInkCompanyOptions.map((comp) => (
+                        <option key={comp} value={comp}>
+                          {comp} ({inInkCompanyCounts[comp] ?? 0})
+                        </option>
+                      ))}
+                    </ErpSelect>
+                  </ErpField>
+                )}
+
                 {inSubTypeConfig && (
                   <ErpField label={inSubTypeConfig.label} className="md:col-span-2">
                     <ErpSelect
@@ -2057,7 +2159,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       onChange={(e) => handleInSubTypeChange(e.target.value)}
                       className="!h-9 !text-xs"
                     >
-                      <option value="ALL">All ({inCatItems.length})</option>
+                      <option value="ALL">All ({inCompanyItems.length})</option>
                       {inSubTypeConfig.options.map((opt) => (
                         <option key={opt} value={opt}>
                           {opt} ({inSubTypeCounts[opt] ?? 0})
@@ -2070,7 +2172,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 <ErpField
                   label="Material / Specification"
                   required
-                  className={inSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
+                  className={inCatCode === 'INK' ? 'md:col-span-3' : inSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
                 >
                   <ErpSearchSelect
                     required
@@ -2336,6 +2438,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                     value={outCatCode}
                     onChange={(e) => {
                       setOutCatCode(e.target.value);
+                      setOutInkCompany('ALL');
                       setOutSubType('ALL');
                       setOutItemId('');
                       setOutRollSelections({});
@@ -2364,6 +2467,28 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                   </ErpSelect>
                 </ErpField>
 
+                {outCatCode === 'INK' && (
+                  <ErpField label="Ink Company" className="md:col-span-2">
+                    <ErpSelect
+                      value={outInkCompany}
+                      onChange={(e) => {
+                        setOutInkCompany(e.target.value);
+                        setOutSubType('ALL');
+                        setOutItemId('');
+                        setOutRollSelections({});
+                      }}
+                      className="!h-9 !text-xs"
+                    >
+                      <option value="ALL">All ({outUnitsByCat.length})</option>
+                      {outInkCompanyOptions.map((comp) => (
+                        <option key={comp} value={comp}>
+                          {comp} ({outInkCompanyCounts[comp] ?? 0})
+                        </option>
+                      ))}
+                    </ErpSelect>
+                  </ErpField>
+                )}
+
                 {outSubTypeConfig && (
                   <ErpField label={outSubTypeConfig.label} className="md:col-span-2">
                     <ErpSelect
@@ -2375,7 +2500,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                       }}
                       className="!h-9 !text-xs"
                     >
-                      <option value="ALL">All ({outUnitsByCat.length})</option>
+                      <option value="ALL">All ({outUnitsByCompany.length})</option>
                       {outSubTypeConfig.options.map((opt) => (
                         <option key={opt} value={opt}>
                           {opt} ({outSubTypeCounts[opt] ?? 0})
@@ -2388,7 +2513,7 @@ export function InwardOutwardView({ user }: { user: SessionUser }) {
                 <ErpField
                   label="Material / Specification"
                   required
-                  className={outSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
+                  className={outCatCode === 'INK' ? 'md:col-span-3' : outSubTypeConfig ? 'md:col-span-5' : 'md:col-span-7'}
                 >
                   <ErpSearchSelect
                     required

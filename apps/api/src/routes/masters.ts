@@ -13,6 +13,7 @@ import {
 } from '@jps/shared';
 import { prisma } from '../lib/prisma.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { upsertBagBomSpecTx } from '../lib/wipEngine.js';
 import { replyWithRateMask, requirePermission } from '../plugins/auth.js';
 
 function normalizeAliases(raw?: string[]): string[] {
@@ -112,6 +113,12 @@ export async function masterRoutes(app: FastifyInstance) {
         include: {
           category: { select: { code: true, name: true, group: true, keyNumber: true } },
           openingStock: true,
+          bagBomSpec: {
+            include: {
+              party: { select: { id: true, name: true, partyCode: true } },
+              unlamFabricItem: { select: { id: true, skuCode: true, displayName: true } },
+            },
+          },
           stockUnits: {
             where: { status: { in: ['IN_STOCK', 'PARTIAL'] } },
             orderBy: [{ createdAt: 'asc' }, { rollNo: 'asc' }],
@@ -353,9 +360,22 @@ export async function masterRoutes(app: FastifyInstance) {
           }
         }
 
+        if (d.boppBagSpec) {
+          await upsertBagBomSpecTx(tx, item.id, d.boppBagSpec, canRates);
+        }
+
         return tx.item.findUnique({
           where: { id: item.id },
-          include: { category: true, openingStock: true },
+          include: {
+            category: true,
+            openingStock: true,
+            bagBomSpec: {
+              include: {
+                party: { select: { id: true, name: true, partyCode: true } },
+                unlamFabricItem: { select: { id: true, skuCode: true, displayName: true } },
+              },
+            },
+          },
         });
       });
 
@@ -367,7 +387,8 @@ export async function masterRoutes(app: FastifyInstance) {
         after: { skuCode: created!.skuCode, category: d.categoryCode },
       });
 
-      return reply.status(201).send({ item: created });
+      reply.status(201);
+      return replyWithRateMask(reply, request.user, { item: created });
     }
   );
 
@@ -462,9 +483,22 @@ export async function masterRoutes(app: FastifyInstance) {
           });
         }
 
+        if (d.boppBagSpec) {
+          await upsertBagBomSpecTx(tx, id, d.boppBagSpec, canRatesPatch);
+        }
+
         return tx.item.findUnique({
           where: { id },
-          include: { category: true, openingStock: true },
+          include: {
+            category: true,
+            openingStock: true,
+            bagBomSpec: {
+              include: {
+                party: { select: { id: true, name: true, partyCode: true } },
+                unlamFabricItem: { select: { id: true, skuCode: true, displayName: true } },
+              },
+            },
+          },
         });
       });
 

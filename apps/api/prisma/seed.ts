@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 import { PrismaClient, DepartmentCode, RoleTier, CategoryGroup, PartyRole } from '@prisma/client';
 import { KEY_CATEGORIES, DEPARTMENT_LABELS } from '@jps/shared';
 import { DEFAULT_COMPANY_SEED } from '../src/routes/company.js';
+import { seedWipAndFgFromExcels } from './seedWipFg.js';
 
 const prisma = new PrismaClient();
 
@@ -1018,6 +1019,8 @@ async function main() {
 
     await prisma.notification.createMany({ data: starterNotifs });
   }
+
+  await seedWipAndFgFromExcels(prisma, catMap, owner?.id);
 
   console.log(`Seed complete! Parties=${seedData.parties.length}, ExcelItems=${seedData.items.length}, StarterItems=${starterCategoryItems.length}, OpeningStocks=${stockCount}, NewStockUnits=${createdUnits}`);
 }

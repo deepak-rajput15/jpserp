@@ -57,6 +57,8 @@ enum LedgerMovementType {
 enum ProductionJobType {
   EXTRUSION_TAPES
   LOOM_FABRIC
+  ROTO_PRINTING
+  METAL_LAMINATION
   LAMINATION
   FILM_LAMINATION
   PAPER_LAMINATION
@@ -188,6 +190,8 @@ model User {
   verifiedCustomerOrders  CustomerOrder[]        @relation("CustomerOrderVerifier")
   vendorInwardDocuments   VendorInwardDocument[] @relation("VendorInwardUploader")
   aiExtractionLogs        AiExtractionLog[]
+  bagBomOverrides         BagBomSpec[]           @relation("BagOverrideUser")
+  fabricPlanOverrides     FabricPlanningSpec[]   @relation("FabricOverrideUser")
 
   @@index([tier, departmentId])
   @@map("users")
@@ -234,6 +238,11 @@ model Item {
   customerOrderItems CustomerOrderItem[]
   customerMappings   CustomerItemMapping[]
   vendorItemMappings VendorItemMapping[]
+  bagBomSpec          BagBomSpec?          @relation("BagBomItem")
+  bagBomFabricLinks   BagBomSpec[]         @relation("BagBomUnlamFabric")
+  bagBomPaperLinks    BagBomSpec[]         @relation("BagBomPaper")
+  fabricPlanningSpec  FabricPlanningSpec?  @relation("FabricPlanningItem")
+  boppScheduleEntries BoppScheduleEntry[]  @relation("BoppScheduleBagItem")
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
 
@@ -287,6 +296,7 @@ model Party {
   customerMappings   CustomerItemMapping[]
   vendorInwardDocs   VendorInwardDocument[]
   vendorItemMappings VendorItemMapping[]
+  bagBomSpecs        BagBomSpec[]
   createdAt    DateTime         @default(now()) @map("created_at")
   updatedAt   DateTime         @updatedAt @map("updated_at")
 
@@ -972,4 +982,149 @@ model VendorItemMapping {
 
   @@unique([vendorId, vendorItemKey])
   @@map("vendor_item_mappings")
+}
+
+// ---- MODULE 9: WIP, FG BOM & MATERIAL REQUIREMENT PLANNING ----
+
+model BagBomSpec {
+  id                   String    @id @default(uuid())
+  itemId               String    @unique @map("item_id")
+  item                 Item      @relation("BagBomItem", fields: [itemId], references: [id], onDelete: Cascade)
+  brandGroup           String    @default("GENERAL") @map("brand_group")
+  partyId              String?   @map("party_id")
+  party                Party?    @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  serialNo             Int?      @map("serial_no")
+  buyerItemCode        String?   @map("buyer_item_code")
+  packSizeKg           Decimal?  @db.Decimal(6, 2) @map("pack_size_kg")
+  bagWeightKg          Decimal   @default(0) @db.Decimal(8, 2) @map("bag_weight_kg")
+  widthMm              Decimal   @default(0) @db.Decimal(10, 2) @map("width_mm")
+  heightMm             Decimal   @default(0) @db.Decimal(10, 2) @map("height_mm")
+  coil                 Decimal   @default(1) @db.Decimal(6, 2)
+  filmType             String    @default("MATT") @map("film_type")
+  metalType            String    @default("NONE") @map("metal_type")
+  layer1Gsm            Decimal   @default(13.65) @db.Decimal(8, 3) @map("layer1_gsm")
+  inkGsm               Decimal   @default(1) @db.Decimal(8, 3) @map("ink_gsm")
+  adh1Gsm              Decimal   @default(0) @db.Decimal(8, 3) @map("adh1_gsm")
+  layer2Gsm            Decimal   @default(0) @db.Decimal(8, 3) @map("layer2_gsm")
+  adh2Gsm              Decimal   @default(0) @db.Decimal(8, 3) @map("adh2_gsm")
+  layer3Gsm            Decimal   @default(0) @db.Decimal(8, 3) @map("layer3_gsm")
+  lamSizeMm            Decimal?  @db.Decimal(10, 2) @map("lam_size_mm")
+  lamGaugeGsm          Decimal?  @db.Decimal(8, 2) @map("lam_gauge_gsm")
+  lamColour            String?   @map("lam_colour")
+  unlamFabricItemId    String?   @map("unlam_fabric_item_id")
+  unlamFabricItem      Item?     @relation("BagBomUnlamFabric", fields: [unlamFabricItemId], references: [id], onDelete: SetNull)
+  paperItemId          String?   @map("paper_item_id")
+  paperItem            Item?     @relation("BagBomPaper", fields: [paperItemId], references: [id], onDelete: SetNull)
+  fabWidthInch         Decimal   @default(0) @db.Decimal(8, 2) @map("fab_width_inch")
+  fabHeightInch        Decimal   @default(0) @db.Decimal(8, 2) @map("fab_height_inch")
+  fabDenier            Decimal   @default(0) @db.Decimal(8, 2) @map("fab_denier")
+  fabMesh              Decimal   @default(10) @db.Decimal(6, 2) @map("fab_mesh")
+  fabColor             String?   @map("fab_color")
+  fabSpecNote          String?   @map("fab_spec_note")
+  nivadSpec            String?   @map("nivad_spec")
+  threadColor          String?   @map("thread_color")
+  pattaColor           String?   @map("patta_color")
+  linerSize            String?   @map("liner_size")
+  linerWeightGms       Decimal   @default(0) @db.Decimal(8, 2) @map("liner_weight_gms")
+  cylinderSpec         String?   @map("cylinder_spec")
+  cylinderCount        Int       @default(0) @map("cylinder_count")
+  cylinderStatus       String    @default("PENDING") @map("cylinder_status")
+  centreSeal           Boolean   @default(false) @map("centre_seal")
+  centreSealSpec       String?   @map("centre_seal_spec")
+  pinchBottom          Boolean   @default(false) @map("pinch_bottom")
+  pinchBottomSpec      String?   @map("pinch_bottom_spec")
+  gussetSpec           String?   @map("gusset_spec")
+  stitchingTop         String?   @map("stitching_top")
+  stitchingBottom      String?   @map("stitching_bottom")
+  freightCost          Decimal?  @db.Decimal(10, 3) @map("freight_cost")
+  overheadCost         Decimal?  @db.Decimal(10, 3) @map("overhead_cost")
+  discountPct          Decimal?  @db.Decimal(5, 2) @map("discount_pct")
+  costMethod           String?   @map("cost_method")
+  poTolerancePct       Decimal   @default(10) @db.Decimal(5, 2) @map("po_tolerance_pct")
+  poRefBatch           String?   @map("po_ref_batch")
+  wipPntKg             Decimal   @default(0) @db.Decimal(12, 3) @map("wip_pnt_kg")
+  wipMetPetKg          Decimal   @default(0) @db.Decimal(12, 3) @map("wip_met_pet_kg")
+  wipLamMtr            Decimal   @default(0) @db.Decimal(12, 2) @map("wip_lam_mtr")
+  wipCsPcs             Int       @default(0) @map("wip_cs_pcs")
+  wipPbPcs             Int       @default(0) @map("wip_pb_pcs")
+  manualOrderPcs       Int?      @map("manual_order_pcs")
+  extraBufferPcs       Int       @default(0) @map("extra_buffer_pcs")
+  isManualOverride     Boolean   @default(false) @map("is_manual_override")
+  overrideReason       String?   @map("override_reason")
+  autoOrderSnapshotPcs Int       @default(0) @map("auto_order_snapshot_pcs")
+  overrideById         String?   @map("override_by_id")
+  overrideBy           User?     @relation("BagOverrideUser", fields: [overrideById], references: [id], onDelete: SetNull)
+  overrideAt           DateTime? @map("override_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@index([brandGroup, isManualOverride])
+  @@index([unlamFabricItemId])
+  @@map("bag_bom_specs")
+}
+
+model FabricPlanningSpec {
+  id                   String    @id @default(uuid())
+  itemId               String    @unique @map("item_id")
+  item                 Item      @relation("FabricPlanningItem", fields: [itemId], references: [id], onDelete: Cascade)
+  serialNo             Int?      @map("serial_no")
+  keyBadge             String?   @map("key_badge")
+  partyLabel           String?   @map("party_label")
+  planningMode         String    @default("PROGRAMMED") @map("planning_mode")
+  status               String    @default("PROGRAMMED")
+  personName           String?   @map("person_name")
+  remark               String?
+  excelRefManualMtr    Decimal?  @db.Decimal(12, 2) @map("excel_ref_manual_mtr")
+  excelRefExtraMtr     Decimal?  @db.Decimal(12, 2) @map("excel_ref_extra_mtr")
+  manualReqMtr         Decimal?  @db.Decimal(12, 2) @map("manual_req_mtr")
+  extraBufferMtr       Decimal   @default(0) @db.Decimal(12, 2) @map("extra_buffer_mtr")
+  isManualOverride     Boolean   @default(false) @map("is_manual_override")
+  overrideReason       String?   @map("override_reason")
+  autoOrderSnapshotMtr Decimal   @default(0) @db.Decimal(12, 2) @map("auto_order_snapshot_mtr")
+  overrideById         String?   @map("override_by_id")
+  overrideBy           User?     @relation("FabricOverrideUser", fields: [overrideById], references: [id], onDelete: SetNull)
+  overrideAt           DateTime? @map("override_at")
+  runLooms             Int       @default(0) @map("run_looms")
+  loomCapacityMtrPerDay Int      @default(2000) @map("loom_capacity_mtr_per_day")
+  pctGranule           Decimal   @default(95) @db.Decimal(6, 2) @map("pct_granule")
+  pctMod               Decimal   @default(5) @db.Decimal(6, 2) @map("pct_mod")
+  pctAh                Decimal   @default(0) @db.Decimal(6, 2) @map("pct_ah")
+  pctBp                Decimal   @default(0) @db.Decimal(6, 2) @map("pct_bp")
+  pctTpt               Decimal   @default(0) @db.Decimal(6, 2) @map("pct_tpt")
+  pctElasto            Decimal   @default(0) @db.Decimal(6, 2) @map("pct_elasto")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@index([planningMode, isManualOverride])
+  @@map("fabric_planning_specs")
+}
+
+model BoppScheduleEntry {
+  id               String    @id @default(uuid())
+  serialNo         Int?      @map("serial_no")
+  orderDate        DateTime? @map("order_date")
+  bagItemId        String?   @map("bag_item_id")
+  bagItem          Item?     @relation("BoppScheduleBagItem", fields: [bagItemId], references: [id], onDelete: SetNull)
+  jobName          String    @map("job_name")
+  marketingRemark  String?   @map("marketing_remark")
+  filmSizeMm       Decimal   @db.Decimal(10, 2) @map("film_size_mm")
+  circumMm         Decimal   @db.Decimal(10, 2) @map("circum_mm")
+  filmSpec         String    @default("15 MATT") @map("film_spec")
+  numBags          Int       @map("num_bags")
+  extraThanOrder   Int       @default(0) @map("extra_than_order")
+  bufferPercent    Decimal   @default(5) @db.Decimal(5, 2) @map("buffer_percent")
+  cylReady         Boolean   @default(true) @map("cyl_ready")
+  pressureOk       Boolean   @default(true) @map("pressure_ok")
+  inkType          String    @default("EXT") @map("ink_type")
+  priority         Int       @default(50)
+  rotoSpeedMpm     Decimal   @default(115) @db.Decimal(8, 2) @map("roto_speed_mpm")
+  rotoShiftMtr     Decimal   @default(30000) @db.Decimal(10, 2) @map("roto_shift_mtr")
+  fabLamShiftMtr   Decimal   @default(60000) @db.Decimal(10, 2) @map("fab_lam_shift_mtr")
+  postProcessStage String?   @map("post_process_stage")
+  readyStatus      String?   @map("ready_status")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  @@index([priority, orderDate])
+  @@map("bopp_schedule_entries")
 }

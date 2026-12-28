@@ -19,6 +19,7 @@ import {
   UserCircle,
   BarChart3,
   Sparkles,
+  Layers,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken, type SessionUser } from './lib/api';
 import { LoginView } from './components/LoginView';
@@ -28,6 +29,7 @@ import { PartiesView } from './components/PartiesView';
 import { StaffRbacView } from './components/StaffRbacView';
 import { InwardOutwardView } from './components/InwardOutwardView';
 import { StockReportsView } from './components/StockReportsView';
+import { WipPlannerView } from './components/WipPlannerView';
 import { ProductionView } from './components/ProductionView';
 import { PurchaseOrdersView } from './components/PurchaseOrdersView';
 import { CustomerOrdersView } from './components/CustomerOrdersView';
@@ -45,6 +47,7 @@ type ActiveTab =
   | 'staff'
   | 'inventory'
   | 'reports'
+  | 'wipPlanner'
   | 'production'
   | 'dispatch'
   | 'po'
@@ -64,6 +67,10 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   },
   inventory: { title: 'Inward / Outward & Roll Ledger', subtitle: 'GRN Receiving, Roll/Lot Dept Issue & Live Closing Stock' },
   reports: { title: 'Stock Reports (Daily / Monthly / Yearly)', subtitle: 'Opening Stock, Period Inward/Outward, Closing Balance & Excel Export' },
+  wipPlanner: {
+    title: 'WIP & FG Material Planner',
+    subtitle: 'NEW WIP Cascade, FABRIC CONSOLIDATE, BOPP Order Sheet & Customer PO Linked Capacity',
+  },
   production: { title: 'Looms, Lamination & Wastage', subtitle: 'Extrusion, PP/Film/Paper Lamination, Party KP Jobwork & Yield %' },
   dispatch: { title: 'Finishing, Bags & Dispatch', subtitle: 'Cutting, Stitching, Bale Packing, Delivery Challans & Liner Buffer' },
   tickets: { title: 'Support Tickets & Workflow Alerts', subtitle: 'Department Issues, PO Approvals & Production Stock Alerts' },
@@ -73,7 +80,7 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
 };
 
 // Set to false after client demo to re-enable Production, Dispatch, Helpdesk & Admin
-const DEMO_ONLY_MASTERS_AND_PROCUREMENT = true;
+const DEMO_ONLY_MASTERS_AND_PROCUREMENT = false;
 const DEMO_ENABLED_TABS = new Set<ActiveTab>(['dashboard', 'masters', 'parties', 'po', 'customerOrders', 'inventory', 'reports']);
 
 function isTabEnabledForDemo(tab: ActiveTab): boolean {
@@ -102,6 +109,8 @@ function isTabAllowed(tab: ActiveTab, user: SessionUser): boolean {
       return hasModuleAccess(user, 'STORE');
     case 'reports':
       return hasPermission(user, 'INVENTORY_READ') && (hasModuleAccess(user, 'STORE') || hasModuleAccess(user, 'OVERVIEW'));
+    case 'wipPlanner':
+      return hasModuleAccess(user, 'OVERVIEW') || hasModuleAccess(user, 'PRODUCTION') || hasModuleAccess(user, 'DISPATCH');
     case 'production':
       return hasModuleAccess(user, 'PRODUCTION');
     case 'dispatch':
@@ -145,6 +154,7 @@ const TAB_PATHS: Record<ActiveTab, string> = {
   customerOrders: '/customer-orders',
   inventory: '/inward-outward',
   reports: '/stock-reports',
+  wipPlanner: '/wip-planner',
   production: '/production',
   dispatch: '/dispatch',
   tickets: '/tickets',
@@ -334,6 +344,7 @@ export function App() {
     hasPermission(user, 'INVENTORY_READ') &&
     (hasModuleAccess(user, 'STORE') || hasModuleAccess(user, 'OVERVIEW'));
   const canSeeProduction = hasModuleAccess(user, 'PRODUCTION');
+  const canSeeWipPlanner = canSeeOverview || canSeeProduction || hasModuleAccess(user, 'DISPATCH');
   const canSeeDispatch = hasModuleAccess(user, 'DISPATCH');
   const canSeeAdmin = hasModuleAccess(user, 'ADMIN');
   const canSeeStaff = hasPermission(user, 'STAFF_VIEW_DEPT');
@@ -545,20 +556,29 @@ export function App() {
           </div>
         )}
 
-        {/* 4. Production */}
-        {canSeeProduction && (
+        {/* 4. Production & WIP Planning */}
+        {(canSeeProduction || canSeeWipPlanner) && (
           <div className="space-y-1">
             {(!sidebarCollapsed || isMobile) && (
               <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                4. Production
+                4. Production &amp; WIP
               </div>
             )}
-            {renderSidebarItem(isMobile, {
-              id: 'production',
-              label: 'Looms & Lamination',
-              icon: Factory,
-              liveBadge: { text: 'LIVE', cls: 'bg-indigo-500/20 text-indigo-300' },
-            })}
+            {canSeeWipPlanner &&
+              renderSidebarItem(isMobile, {
+                id: 'wipPlanner',
+                label: 'WIP & FG Planner',
+                icon: Layers,
+                activeBgCls: 'bg-indigo-600',
+                liveBadge: { text: 'WIP·FG', cls: 'bg-amber-400/20 text-amber-300' },
+              })}
+            {canSeeProduction &&
+              renderSidebarItem(isMobile, {
+                id: 'production',
+                label: 'Looms & Lamination',
+                icon: Factory,
+                liveBadge: { text: 'LIVE', cls: 'bg-indigo-500/20 text-indigo-300' },
+              })}
           </div>
         )}
 
@@ -763,6 +783,12 @@ export function App() {
             )}
             {activeTab === 'inventory' && canSeeStore && isTabAllowed('inventory', user) && <InwardOutwardView user={user} />}
             {activeTab === 'reports' && canSeeReports && isTabAllowed('reports', user) && <StockReportsView user={user} />}
+            {activeTab === 'wipPlanner' && canSeeWipPlanner && isTabAllowed('wipPlanner', user) && (
+              <WipPlannerView
+                user={user}
+                onNavigate={(t, cat) => navigateTo(t, cat)}
+              />
+            )}
             {activeTab === 'production' && canSeeProduction && isTabAllowed('production', user) && <ProductionView user={user} />}
             {activeTab === 'dispatch' && canSeeDispatch && isTabAllowed('dispatch', user) && <BagsDispatchView user={user} />}
             {activeTab === 'tickets' && isTabAllowed('tickets', user) && (

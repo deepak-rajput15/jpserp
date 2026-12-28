@@ -29,6 +29,8 @@ const JOB_TYPES = [
   { code: 'LOOM_FABRIC', label: 'Loom Unlam Fabric', hint: 'Tapes/Granules → Unlam Fabric', targetCats: ['UNLAM_FABRIC'] },
   { code: 'LAMINATION', label: 'PP Lamination', hint: 'Unlam Fabric → Lam Fabric', targetCats: ['LAM_FABRIC'] },
   { code: 'FILM_LAMINATION', label: 'Film Lamination', hint: 'Fabric + Film + Ink → Film Lam', targetCats: ['FILM_LAM_FABRIC'] },
+  { code: 'ROTO_PRINTING', label: 'Roto Gravure Printing', hint: 'Plain Film + Ink → Printed Film WIP', targetCats: ['FILM_LAM_FABRIC'] },
+  { code: 'METAL_LAMINATION', label: 'Met-PET Film Lamination', hint: 'Printed Film + Met-PET → Duplex WIP', targetCats: ['FILM_LAM_FABRIC'] },
   { code: 'PAPER_LAMINATION', label: 'Paper Lamination', hint: 'Fabric + Paper → Paper Lam', targetCats: ['PAPER_LAM_FABRIC'] },
   { code: 'PARTY_KP_LAMINATION', label: 'Party KP Lamination', hint: 'Fabric + Party Kraft Paper', targetCats: ['LAMINATED_FABRIC_PARTY_KP'] },
   { code: 'LAMINATION_ON_KP', label: 'Lamination On KP', hint: 'Coating directly on Kraft Paper', targetCats: ['LAMINATION_ON_KP'] },

@@ -18,7 +18,9 @@ import {
   calcPlasticFilmGmsPerMtr,
   calcPlasticFilmGsm,
   getCategorySubTypeConfig,
+  getInkCompanyOptions,
   matchesCategorySubType,
+  matchesInkCompany,
 } from './categories.js';
 import {
   computeCustomerPoMathAudit,
@@ -136,6 +138,19 @@ describe('RM Sub-Category Helpers', () => {
     assert.equal(matchesCategorySubType({ inkType: 'FLEXTRUSION ARSR' }, 'INK', 'inkType', 'ARSR'), true);
     assert.equal(matchesCategorySubType({ inkType: 'GR EXTRULAM NON ARSR' }, 'INK', 'inkType', 'ARSR'), false);
     assert.equal(matchesCategorySubType({ inkType: 'GR EXTRULAM NON ARSR' }, 'INK', 'inkType', 'NON ARSR'), true);
+
+    assert.equal(matchesInkCompany({ manufacturer: 'SAKATA' }, 'SAKATA'), true);
+    assert.equal(matchesInkCompany({ manufacturer: 'hti' }, 'HTI'), true);
+    assert.equal(matchesInkCompany({ manufacturer: 'HTI' }, 'SAKATA'), false);
+    assert.deepEqual(
+      getInkCompanyOptions([
+        { name: 'SAKATA', roles: ['VENDOR', 'MANUFACTURER'], suppliedCategories: ['INK'] },
+        { name: 'UFLEX', roles: ['VENDOR', 'MANUFACTURER'], suppliedCategories: ['PLASTIC_FILM'] },
+        { name: 'TRADER CO', roles: ['VENDOR'], suppliedCategories: ['INK'] },
+        { name: 'HTI', roles: ['MANUFACTURER'], suppliedCategories: ['INK', 'SOLVENT'] },
+      ]),
+      ['HTI', 'SAKATA']
+    );
   });
 });
 

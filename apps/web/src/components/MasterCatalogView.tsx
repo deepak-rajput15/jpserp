@@ -9,8 +9,10 @@ import {
   calcPlasticFilmGsm,
   formatRoleTier,
   getCategorySubTypeConfig,
+  getInkCompanyOptions,
   hasPermission,
   matchesCategorySubType,
+  matchesInkCompany,
   parseInkSpec,
   parseUnlamFabricSpec,
   type CategoryDefinition,
@@ -56,6 +58,17 @@ import {
   resolveDraftRowNetKg,
   type FilmRollDraft,
 } from './erp/PlasticFilmRollsEditor';
+import {
+  BoppBagSpecForm,
+  boppBagDraftFromSpec,
+  boppBagDraftToAttributes,
+  boppBagDraftToPayload,
+  createDefaultBoppBagDraft,
+  type BoppBagDraft,
+  type BoppBomSourceLike,
+  type BoppCustomerOption,
+  type BoppUnlamFabricOption,
+} from './erp/BoppBagSpecForm';
 import { RollsDetailsTooltip } from './erp/RollsDetailsTooltip';
 
 interface MasterItem {
@@ -66,6 +79,7 @@ interface MasterItem {
   baseUom: string;
   secondaryUom: string | null;
   attributes: Record<string, string | number | boolean | null>;
+  bagBomSpec?: BoppBomSourceLike | null;
   category: { code: string; name: string; group: string; keyNumber: number };
   openingStock: {
     grossKg: string;
@@ -157,6 +171,7 @@ export function MasterCatalogView({
   const initialCatObj = KEY_CATEGORIES.find((c) => c.code === initialCategoryCode);
   const [groupFilter, setGroupFilter] = useState<'ALL' | CategoryGroup>(initialCatObj?.group ?? 'WIP');
   const [selectedCat, setSelectedCat] = useState<string>(initialCategoryCode || 'UNLAM_FABRIC');
+  const [selectedInkCompany, setSelectedInkCompany] = useState<string>('ALL');
   const [selectedSubType, setSelectedSubType] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [items, setItems] = useState<MasterItem[]>([]);
@@ -190,8 +205,20 @@ export function MasterCatalogView({
     }>
   >([]);
   const [manufacturers, setManufacturers] = useState<
-    Array<{ id: string; partyCode: string; name: string }>
+    Array<{
+      id: string;
+      partyCode: string;
+      name: string;
+      roles?: string[];
+      suppliedCategories?: string[];
+    }>
   >([]);
+  const [boppDraft, setBoppDraft] = useState<BoppBagDraft>(() => createDefaultBoppBagDraft());
+  const [boppCustomers, setBoppCustomers] = useState<BoppCustomerOption[]>([]);
+  const [boppFabrics, setBoppFabrics] = useState<BoppUnlamFabricOption[]>([]);
+  const [nivadSuggestions, setNivadSuggestions] = useState<string[]>([]);
+  const [threadSuggestions, setThreadSuggestions] = useState<string[]>([]);
+  const [linerSuggestions, setLinerSuggestions] = useState<string[]>([]);
   const [useDefineBuilder, setUseDefineBuilder] = useState(false);
   const [defineInput, setDefineInput] = useState<DefineSkuInput>({
     product: 'B',
@@ -211,20 +238,39 @@ export function MasterCatalogView({
 
   const activeSubTypeConfig = useMemo(() => getCategorySubTypeConfig(selectedCat), [selectedCat]);
 
+  const inkCompanyOptions = useMemo(() => {
+    if (selectedCat !== 'INK') return [];
+    return getInkCompanyOptions(manufacturers);
+  }, [selectedCat, manufacturers]);
+
+  const inkCompanyCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (selectedCat !== 'INK') return map;
+    for (const comp of inkCompanyOptions) {
+      map[comp] = items.filter((it) => matchesInkCompany(it.attributes, comp)).length;
+    }
+    return map;
+  }, [selectedCat, inkCompanyOptions, items]);
+
+  const companyScopedItems = useMemo(() => {
+    if (selectedCat !== 'INK' || selectedInkCompany === 'ALL') return items;
+    return items.filter((it) => matchesInkCompany(it.attributes, selectedInkCompany));
+  }, [items, selectedCat, selectedInkCompany]);
+
   const subTypeCounts = useMemo(() => {
     const map: Record<string, number> = {};
     if (!activeSubTypeConfig) return map;
     for (const opt of activeSubTypeConfig.options) {
-      map[opt] = items.filter((it) =>
+      map[opt] = companyScopedItems.filter((it) =>
         matchesCategorySubType(it.attributes, activeSubTypeConfig.categoryCode, activeSubTypeConfig.fieldKey, opt)
       ).length;
     }
     return map;
-  }, [items, activeSubTypeConfig]);
+  }, [companyScopedItems, activeSubTypeConfig]);
 
   const displayedItems = useMemo(() => {
-    if (!activeSubTypeConfig || selectedSubType === 'ALL') return items;
-    return items.filter((it) =>
+    if (!activeSubTypeConfig || selectedSubType === 'ALL') return companyScopedItems;
+    return companyScopedItems.filter((it) =>
       matchesCategorySubType(
         it.attributes,
         activeSubTypeConfig.categoryCode,
@@ -232,7 +278,7 @@ export function MasterCatalogView({
         selectedSubType
       )
     );
-  }, [items, activeSubTypeConfig, selectedSubType]);
+  }, [companyScopedItems, activeSubTypeConfig, selectedSubType]);
 
   const itemsPagination = usePagination(displayedItems, 25);
 
@@ -270,6 +316,7 @@ export function MasterCatalogView({
       if (found) {
         setGroupFilter(found.group);
         setSelectedCat(found.code);
+        setSelectedInkCompany('ALL');
         setSelectedSubType('ALL');
         setCreateCatCode(found.code);
       }
@@ -279,6 +326,23 @@ export function MasterCatalogView({
   useEffect(() => {
     loadItems();
   }, [selectedCat, groupFilter]);
+
+  useEffect(() => {
+    if (!hasPermission(user, 'PARTY_READ')) return;
+    apiFetch<{
+      parties: Array<{
+        id: string;
+        partyCode: string;
+        name: string;
+        roles?: string[];
+        suppliedCategories?: string[];
+      }>;
+    }>('/api/v1/parties?role=MANUFACTURER&categoryCode=INK')
+      .then((mRes) => setManufacturers(mRes.parties))
+      .catch(() => {
+        /* manufacturer prefetch is optional */
+      });
+  }, [user, selectedCat]);
 
   useEffect(() => {
     if (!canCreate && !canEdit) return;
@@ -293,16 +357,20 @@ export function MasterCatalogView({
           suppliedCategories?: string[];
         }>;
       }>('/api/v1/parties?role=VENDOR'),
-      apiFetch<{
-        parties: Array<{ id: string; partyCode: string; name: string }>;
-      }>('/api/v1/parties?role=MANUFACTURER'),
+      apiFetch<{ parties: BoppCustomerOption[] }>('/api/v1/parties?role=CUSTOMER').catch(() => ({ parties: [] })),
+      apiFetch<{ items: BoppUnlamFabricOption[] }>('/api/v1/items?categoryCode=UNLAM_FABRIC&limit=800').catch(() => ({ items: [] })),
+      apiFetch<{ items: Array<{ displayName: string; category: { code: string } }> }>('/api/v1/items?group=RM&limit=500').catch(() => ({ items: [] })),
     ])
-      .then(([vRes, mRes]) => {
+      .then(([vRes, cRes, ufRes, rmRes]) => {
         setVendors(vRes.parties);
-        setManufacturers(mRes.parties);
+        setBoppCustomers(cRes.parties);
+        setBoppFabrics(ufRes.items);
+        setNivadSuggestions(rmRes.items.filter((x) => x.category.code === 'NIVAD').map((x) => x.displayName));
+        setThreadSuggestions(rmRes.items.filter((x) => x.category.code === 'THREAD').map((x) => x.displayName));
+        setLinerSuggestions(rmRes.items.filter((x) => x.category.code === 'LINER').map((x) => x.displayName));
       })
       .catch(() => {
-        /* vendor & manufacturer prefetch is optional */
+        /* vendor & customer prefetch is optional */
       });
   }, [canCreate, canEdit]);
 
@@ -342,6 +410,7 @@ export function MasterCatalogView({
 
   function handleGroupChange(g: 'ALL' | CategoryGroup) {
     setGroupFilter(g);
+    setSelectedInkCompany('ALL');
     setSelectedSubType('ALL');
     if (g === 'ALL') {
       setSelectedCat('ALL');
@@ -457,9 +526,17 @@ export function MasterCatalogView({
         ? { [activeSubTypeConfig.fieldKey]: selectedSubType }
         : {};
     setAttrs({
-      ...(targetCode === 'INK' ? { hsnCode: '3215.1990', outputUnit: 'KG', drumWtKg: '20' } : {}),
+      ...(targetCode === 'INK'
+        ? {
+            hsnCode: '3215.1990',
+            outputUnit: 'KG',
+            drumWtKg: '20',
+            ...(selectedInkCompany !== 'ALL' ? { manufacturer: selectedInkCompany } : {}),
+          }
+        : {}),
       ...prefilledSub,
     });
+    setBoppDraft(createDefaultBoppBagDraft());
     setFilmOpeningRolls([]);
     setShowCreate(true);
   }
@@ -484,6 +561,7 @@ export function MasterCatalogView({
     setItemVendorId(matchedVendor?.id ?? '');
     setShowAllMasterVendors(false);
     setAttrs(attrStr);
+    setBoppDraft(boppBagDraftFromSpec(it.bagBomSpec));
     setFilmOpeningRolls([]);
     setShowCreate(true);
   }
@@ -516,22 +594,46 @@ export function MasterCatalogView({
     setSubmitting(true);
     try {
       const targetDef = modalCategoryDef;
-      const parsedAttrs: Record<string, string | number> = {};
-      for (const field of targetDef.fields) {
-        const val = attrs[field.key];
-        if (val !== undefined && val !== '') {
-          parsedAttrs[field.key] = field.type === 'number' ? Number(val) : val;
+      const isBoppBags = targetDef.code === 'FILM_BAGS';
+      let parsedAttrs: Record<string, string | number> = {};
+      if (isBoppBags) {
+        parsedAttrs = boppBagDraftToAttributes(
+          boppDraft,
+          boppCustomers,
+          boppFabrics,
+          useDefineBuilder ? buildDefineSku(defineInput) : attrs.defineCode
+        );
+      } else {
+        for (const field of targetDef.fields) {
+          const val = attrs[field.key];
+          if (val !== undefined && val !== '') {
+            parsedAttrs[field.key] = field.type === 'number' ? Number(val) : val;
+          }
         }
-      }
-      if (!editingItem && activeSubTypeConfig && targetDef.code === activeSubTypeConfig.categoryCode && selectedSubType !== 'ALL') {
-        parsedAttrs[activeSubTypeConfig.fieldKey] = selectedSubType;
-      }
-      if (parsedAttrs.manufacturer === 'OTHER' && customMfg.trim()) {
-        parsedAttrs.manufacturer = customMfg.trim().toUpperCase();
-      }
-      const chosenVendor = vendors.find((v) => v.id === itemVendorId);
-      if (chosenVendor) {
-        parsedAttrs.vendorName = chosenVendor.name;
+        if (
+          !editingItem &&
+          targetDef.code === 'INK' &&
+          !parsedAttrs.manufacturer &&
+          selectedInkCompany !== 'ALL'
+        ) {
+          parsedAttrs.manufacturer = selectedInkCompany;
+        }
+        if (
+          !editingItem &&
+          activeSubTypeConfig &&
+          targetDef.code === activeSubTypeConfig.categoryCode &&
+          selectedSubType !== 'ALL' &&
+          !parsedAttrs[activeSubTypeConfig.fieldKey]
+        ) {
+          parsedAttrs[activeSubTypeConfig.fieldKey] = selectedSubType;
+        }
+        if (parsedAttrs.manufacturer === 'OTHER' && customMfg.trim()) {
+          parsedAttrs.manufacturer = customMfg.trim().toUpperCase();
+        }
+        const chosenVendor = vendors.find((v) => v.id === itemVendorId);
+        if (chosenVendor) {
+          parsedAttrs.vendorName = chosenVendor.name;
+        }
       }
 
       const trimmedAlias = alias.trim().toUpperCase();
@@ -563,6 +665,7 @@ export function MasterCatalogView({
             baseUom: effBaseUom,
             secondaryUom: targetDef.secondaryUom,
             attributes: parsedAttrs,
+            ...(isBoppBags ? { boppBagSpec: boppBagDraftToPayload(boppDraft, user.effectiveCanViewRates) } : {}),
           }),
         });
       } else {
@@ -577,6 +680,7 @@ export function MasterCatalogView({
             baseUom: effBaseUom,
             secondaryUom: targetDef.secondaryUom,
             attributes: parsedAttrs,
+            ...(isBoppBags ? { boppBagSpec: boppBagDraftToPayload(boppDraft, user.effectiveCanViewRates) } : {}),
             openingStock: hasOpeningUnits
               ? {
                   grossKg: openingTotalGross,
@@ -698,15 +802,15 @@ export function MasterCatalogView({
                 Onboard{' '}
                 {selectedCat === 'ALL'
                   ? 'Product'
-                  : activeSubTypeConfig && selectedSubType !== 'ALL'
-                    ? activeSubTypeConfig.categoryCode === 'INK'
-                      ? `${selectedSubType} Ink`
-                      : activeSubTypeConfig.categoryCode === 'LINER'
+                  : selectedCat === 'INK'
+                    ? `${selectedInkCompany !== 'ALL' ? `${selectedInkCompany} ` : ''}${selectedSubType !== 'ALL' ? `${selectedSubType} ` : ''}Ink`
+                    : activeSubTypeConfig && selectedSubType !== 'ALL'
+                      ? activeSubTypeConfig.categoryCode === 'LINER'
                         ? `${selectedSubType} Liner`
                         : activeSubTypeConfig.categoryCode === 'PAPER'
                           ? `${selectedSubType} Paper`
                           : selectedSubType
-                    : activeCategoryDef.name}
+                      : activeCategoryDef.name}
               </button>
             )}
           </div>
@@ -717,6 +821,7 @@ export function MasterCatalogView({
           <button
             onClick={() => {
               setSelectedCat('ALL');
+              setSelectedInkCompany('ALL');
               setSelectedSubType('ALL');
             }}
             className={`px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer ${selectedCat === 'ALL'
@@ -731,6 +836,7 @@ export function MasterCatalogView({
               key={c.code}
               onClick={() => {
                 setSelectedCat(c.code);
+                setSelectedInkCompany('ALL');
                 setSelectedSubType('ALL');
                 setCreateCatCode(c.code);
               }}
@@ -743,6 +849,56 @@ export function MasterCatalogView({
             </button>
           ))}
         </div>
+
+        {/* Step 1 Filter for INK: Company / Manufacturer BEFORE Ink Type */}
+        {selectedCat === 'INK' && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+              Ink Company:
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedInkCompany('ALL');
+                setSelectedSubType('ALL');
+                itemsPagination.resetPage();
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${selectedInkCompany === 'ALL'
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+            >
+              All ({items.length})
+            </button>
+            {inkCompanyOptions.map((comp) => {
+              const cnt = inkCompanyCounts[comp] ?? 0;
+              const active = selectedInkCompany === comp;
+              return (
+                <button
+                  key={comp}
+                  type="button"
+                  onClick={() => {
+                    setSelectedInkCompany(comp);
+                    setSelectedSubType('ALL');
+                    itemsPagination.resetPage();
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${active
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50'
+                    }`}
+                >
+                  <span>{comp}</span>
+                  <span
+                    className={`px-1.5 py-0 rounded-full text-[10px] font-mono ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                      }`}
+                  >
+                    {cnt}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* RM Sub-Category Bifurcation Pills (Film Type, Ink Type, Polymer/Brand, Liner Material, Paper Colour) */}
         {activeSubTypeConfig && (
@@ -761,7 +917,7 @@ export function MasterCatalogView({
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
             >
-              All ({items.length})
+              All ({companyScopedItems.length})
             </button>
             {activeSubTypeConfig.options.map((opt) => {
               const cnt = subTypeCounts[opt] ?? 0;
@@ -801,12 +957,16 @@ export function MasterCatalogView({
         const lockedSubType =
           !editingItem &&
             activeSubTypeConfig &&
+            activeSubTypeConfig.categoryCode !== 'INK' &&
             modalCategoryDef.code === activeSubTypeConfig.categoryCode &&
             selectedSubType !== 'ALL'
             ? { label: activeSubTypeConfig.label, fieldKey: activeSubTypeConfig.fieldKey, value: selectedSubType }
             : null;
         const visibleSpecFields = modalCategoryDef.fields.filter(
-          (f) => (!f.isRateField || user.effectiveCanViewRates) && (!lockedSubType || f.key !== lockedSubType.fieldKey)
+          (f) =>
+            (!f.isRateField || user.effectiveCanViewRates) &&
+            (!lockedSubType || f.key !== lockedSubType.fieldKey) &&
+            !(modalCategoryDef.code === 'INK' && (f.key === 'manufacturer' || f.key === 'inkType'))
         );
         const widePillKeys = new Set(
           visibleSpecFields
@@ -869,6 +1029,7 @@ export function MasterCatalogView({
                       const nextCode = e.target.value;
                       setCreateCatCode(nextCode);
                       setAttrs(nextCode === 'INK' ? { hsnCode: '3215.1990', outputUnit: 'KG', drumWtKg: '20' } : {});
+                      setBoppDraft(createDefaultBoppBagDraft());
                       setFilmOpeningRolls([]);
                     }}
                   >
@@ -883,7 +1044,13 @@ export function MasterCatalogView({
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                 <ErpField
-                  label={modalCategoryDef.code === 'INK' ? 'Item Description of Goods' : 'Specification / Display Name'}
+                  label={
+                    modalCategoryDef.code === 'FILM_BAGS'
+                      ? 'Job Name (Display Name)'
+                      : modalCategoryDef.code === 'INK'
+                        ? 'Item Description of Goods'
+                        : 'Specification / Display Name'
+                  }
                   required
                   className="md:col-span-6"
                 >
@@ -894,11 +1061,13 @@ export function MasterCatalogView({
                     value={displayName}
                     onChange={(e) => handleNameChange(e.target.value)}
                     placeholder={
-                      modalCategoryDef.code === 'INK'
-                        ? 'e.g. XGL-0365 ARSR TR. YELLOW 260 PR-24'
-                        : modalCategoryDef.code === 'UNLAM_FABRIC'
-                          ? 'e.g. 20 PP 3.6 WHITE TUBE'
-                          : `Enter ${modalCategoryDef.name} specification`
+                      modalCategoryDef.code === 'FILM_BAGS'
+                        ? 'e.g. FORTUNE BESAN 26KG MATT BOPP'
+                        : modalCategoryDef.code === 'INK'
+                          ? 'e.g. XGL-0365 ARSR TR. YELLOW 260 PR-24'
+                          : modalCategoryDef.code === 'UNLAM_FABRIC'
+                            ? 'e.g. 20 PP 3.6 WHITE TUBE'
+                            : `Enter ${modalCategoryDef.name} specification`
                     }
                   />
                 </ErpField>
@@ -993,56 +1162,150 @@ export function MasterCatalogView({
                   : `Technical parameters used across Store GRN, Production & POs`
               }
             >
-              {modalCategoryDef.code === 'INK' && (
-                <div className={`p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs grid grid-cols-1 ${attrs.manufacturer === 'OTHER' ? 'md:grid-cols-2' : ''} gap-3.5`}>
-                  <ErpField
-                    label="Vendor / Supplier (On Invoice)"
-                    hint={
-                      vendors.length > rmMatchedMasterVendors.length ? (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllMasterVendors((s) => !s)}
-                          className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
-                        >
-                          {showAllMasterVendors
-                            ? `${modalCategoryDef.name} Only (${rmMatchedMasterVendors.length})`
-                            : `Show All (${vendors.length})`}
-                        </button>
-                      ) : (
-                        'Links Vendor Rate & Stock'
-                      )
-                    }
-                  >
-                    <ErpSearchSelect
-                      options={vendorOptions}
-                      value={itemVendorId}
-                      onChange={setItemVendorId}
-                      placeholder={
-                        showAllMasterVendors
-                          ? `Search all ${vendors.length} vendors...`
-                          : rmMatchedMasterVendors.length > 0
-                            ? `Search ${rmMatchedMasterVendors.length} ${modalCategoryDef.name} vendors...`
-                            : `No ${modalCategoryDef.name} vendor tagged (click Show All)`
+              {modalCategoryDef.code === 'INK' && (() => {
+                const typeField = modalCategoryDef.fields.find((f) => f.key === 'inkType');
+                const taggedInkCompanies = getInkCompanyOptions(manufacturers);
+                const mfgOpts = [
+                  ...Array.from(
+                    new Set([
+                      ...taggedInkCompanies,
+                      ...(editingItem && attrs.manufacturer && attrs.manufacturer !== 'OTHER'
+                        ? [attrs.manufacturer.toUpperCase()]
+                        : []),
+                    ])
+                  ),
+                  'OTHER',
+                ];
+                const hasSelectedInkCompany = Boolean(
+                  attrs.manufacturer && (attrs.manufacturer !== 'OTHER' || customMfg.trim())
+                );
+                return (
+                  <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-3.5">
+                    <ErpField
+                      label="Vendor / Supplier (On Invoice)"
+                      hint={
+                        vendors.length > rmMatchedMasterVendors.length ? (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllMasterVendors((s) => !s)}
+                            className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                          >
+                            {showAllMasterVendors
+                              ? `${modalCategoryDef.name} Only (${rmMatchedMasterVendors.length})`
+                              : `Show All (${vendors.length})`}
+                          </button>
+                        ) : (
+                          'Links Vendor Rate & Stock'
+                        )
                       }
-                    />
-                  </ErpField>
-                  {attrs.manufacturer === 'OTHER' && (
-                    <ErpField label="Custom Company / Mfd Name">
-                      <ErpInput
-                        type="text"
-                        icon={<Building2 className="w-3.5 h-3.5" />}
-                        value={customMfg}
-                        onChange={(e) => setCustomMfg(e.target.value)}
-                        placeholder="Enter Ink Manufacturer / Company..."
-                        className="uppercase placeholder:normal-case"
+                    >
+                      <ErpSearchSelect
+                        options={vendorOptions}
+                        value={itemVendorId}
+                        onChange={setItemVendorId}
+                        placeholder={
+                          showAllMasterVendors
+                            ? `Search all ${vendors.length} vendors...`
+                            : rmMatchedMasterVendors.length > 0
+                              ? `Search ${rmMatchedMasterVendors.length} ${modalCategoryDef.name} vendors...`
+                              : `No ${modalCategoryDef.name} vendor tagged (click Show All)`
+                        }
                       />
                     </ErpField>
-                  )}
-                </div>
-              )}
 
-              <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
-                <div className={`grid ${specGridColsCls} gap-3.5 items-end`}>
+                    {/* First: Select Ink Company */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+                      <ErpField
+                        label="Ink Company (Select First)"
+                        required
+                        hint="Pick Company before Ink Type"
+                      >
+                        <ErpSelect
+                          required
+                          value={attrs.manufacturer || ''}
+                          onChange={(e) => setAttrs({ ...attrs, manufacturer: e.target.value })}
+                        >
+                          <option value="">Select Ink Company...</option>
+                          {mfgOpts.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </ErpSelect>
+                      </ErpField>
+
+                      {attrs.manufacturer === 'OTHER' && (
+                        <ErpField label="Custom Company / Mfd Name" required>
+                          <ErpInput
+                            type="text"
+                            required
+                            icon={<Building2 className="w-3.5 h-3.5" />}
+                            value={customMfg}
+                            onChange={(e) => setCustomMfg(e.target.value)}
+                            placeholder="Enter Ink Manufacturer / Company..."
+                            className="uppercase placeholder:normal-case"
+                          />
+                        </ErpField>
+                      )}
+                    </div>
+
+                    {/* Second: Select Ink Type (after Company) */}
+                    {typeField && (
+                      <ErpField
+                        label="Ink Type"
+                        required
+                        hint={
+                          !hasSelectedInkCompany && !editingItem
+                            ? 'Select Ink Company above first'
+                            : attrs.manufacturer
+                              ? `Type for ${attrs.manufacturer === 'OTHER' ? customMfg.trim() || 'Custom Company' : attrs.manufacturer}`
+                              : undefined
+                        }
+                      >
+                        <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70">
+                          {(typeField.options || []).map((opt) => {
+                            const selected = attrs.inkType === opt;
+                            const blocked = !editingItem && !hasSelectedInkCompany;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                disabled={blocked}
+                                onClick={() => setAttrs({ ...attrs, inkType: opt })}
+                                className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-all inline-flex items-center gap-1.5 ${blocked
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                  : selected
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs cursor-pointer'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
+                                  }`}
+                              >
+                                {selected && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </ErpField>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {modalCategoryDef.code === 'FILM_BAGS' ? (
+                <BoppBagSpecForm
+                  draft={boppDraft}
+                  onChange={setBoppDraft}
+                  customers={boppCustomers}
+                  fabrics={boppFabrics}
+                  nivadSuggestions={nivadSuggestions}
+                  threadSuggestions={threadSuggestions}
+                  linerSuggestions={linerSuggestions}
+                  canViewRates={user.effectiveCanViewRates}
+                  showWipInputs
+                />
+              ) : (
+                <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+                  <div className={`grid ${specGridColsCls} gap-3.5 items-end`}>
                   {visibleSpecFields.map((field) => {
                     const unit = CATEGORY_FIELD_UNITS[field.key];
                     const dynamicOptions =
@@ -1212,6 +1475,7 @@ export function MasterCatalogView({
                   )}
                 </div>
               </div>
+              )}
             </ErpFormSection>
 
             {!editingItem ? (
@@ -1361,6 +1625,11 @@ export function MasterCatalogView({
               <span>
                 Total catalog matches: <strong className="text-slate-800">{displayedItems.length}</strong> items
               </span>
+              {selectedCat === 'INK' && selectedInkCompany !== 'ALL' && (
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-700">
+                  Company: {selectedInkCompany}
+                </span>
+              )}
               {activeSubTypeConfig && selectedSubType !== 'ALL' && (
                 <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
                   {activeSubTypeConfig.label}: {selectedSubType}

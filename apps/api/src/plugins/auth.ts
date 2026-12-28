@@ -51,6 +51,22 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+export function requireAnyPermission(...permissions: Permission[]) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = request.user;
+    if (!user) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!permissions.some((p) => hasPermission(user, p))) {
+      return reply.status(403).send({
+        error: 'Forbidden: insufficient tier permissions',
+        requiredPermissions: permissions,
+        yourTier: user.tier,
+      });
+    }
+  };
+}
+
 export function requireModule(required: ErpModuleCode | ErpModuleCode[]) {
   const mods = Array.isArray(required) ? required : [required];
   return async (request: FastifyRequest, reply: FastifyReply) => {

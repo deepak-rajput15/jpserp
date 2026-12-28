@@ -14,6 +14,7 @@ import { dispatchRoutes } from './routes/dispatch.js';
 import { ticketRoutes } from './routes/tickets.js';
 import { customerOrderRoutes } from './routes/customerOrders.js';
 import { vendorInwardRoutes } from './routes/vendorInward.js';
+import { wipPlanningRoutes } from './routes/wipPlanning.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -51,6 +52,7 @@ export async function buildApp() {
   await app.register(ticketRoutes);
   await app.register(customerOrderRoutes);
   await app.register(vendorInwardRoutes);
+  await app.register(wipPlanningRoutes);
 
   return app;
 }

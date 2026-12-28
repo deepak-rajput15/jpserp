@@ -371,6 +371,43 @@ export interface CategorySubTypeConfig {
   options: string[];
 }
 
+export function matchesInkCompany(
+  attributes: Record<string, unknown> | null | undefined,
+  targetCompany: string
+): boolean {
+  if (!targetCompany || targetCompany === 'ALL') return true;
+  const raw = String(attributes?.manufacturer ?? '').trim().toUpperCase();
+  const target = targetCompany.trim().toUpperCase();
+  if (!raw || !target) return false;
+  return raw === target || target.startsWith(`${raw} `);
+}
+
+export interface InkCompanyPartyLike {
+  name: string;
+  roles?: string[] | null;
+  suppliedCategories?: string[] | null;
+}
+
+/**
+ * Returns only company names whose Party Master record has Manufacturer role + INK selected.
+ */
+export function getInkCompanyOptions(parties: InkCompanyPartyLike[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of parties) {
+    const roles = p.roles;
+    if (Array.isArray(roles) && !roles.includes('MANUFACTURER')) continue;
+    const cats = p.suppliedCategories ?? [];
+    if (!cats.includes('INK')) continue;
+    const norm = String(p.name || '').trim().toUpperCase();
+    if (norm && norm !== 'OTHER' && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
 export function getCategorySubTypeConfig(categoryCode: string): CategorySubTypeConfig | null {
   if (!categoryCode || categoryCode === 'ALL') return null;
   const cat = CATEGORY_BY_CODE.get(categoryCode);

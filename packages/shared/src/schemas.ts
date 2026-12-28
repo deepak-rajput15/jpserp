@@ -143,6 +143,73 @@ export const rollSplitEntrySchema = z
     });
   });
 
+export const wipBrandGroupSchema = z.enum(['FORTUNE', 'KB', 'DAAWAT', 'MISC', 'GENERAL']);
+
+export const boppCostMethodSchema = z.enum([
+  'PER_BAG',
+  'PER_KG',
+  'CONVERSION_PLUS_RM',
+  'JOBWORK',
+  'EX_WORKS',
+  'FOR_DELIVERY',
+]);
+
+export const boppBagSpecPayloadSchema = z.object({
+  brandGroup: wipBrandGroupSchema.default('GENERAL'),
+  partyId: z.string().uuid().optional().nullable(),
+  buyerItemCode: z.string().max(60).trim().optional().or(z.literal('')).nullable(),
+  packSizeKg: z.number().min(0).max(500).optional().nullable(),
+  bagWeightKg: z.number().min(0).max(500).default(0),
+  widthMm: z.number().min(0).max(5000).default(0),
+  heightMm: z.number().min(0).max(5000).default(0),
+  coil: z.number().positive().max(10).default(1),
+  filmType: z.enum(['MATT', 'GLOSSY', 'WINDOW', 'PET', 'NONE']).default('MATT'),
+  metalType: z.enum(['M', 'PET', 'W', 'NONE']).default('NONE'),
+  layer1Gsm: z.number().min(0).max(200).default(13.65),
+  inkGsm: z.number().min(0).max(50).default(1),
+  adh1Gsm: z.number().min(0).max(50).default(0),
+  layer2Gsm: z.number().min(0).max(200).default(0),
+  adh2Gsm: z.number().min(0).max(50).default(0),
+  layer3Gsm: z.number().min(0).max(200).default(0),
+  lamSizeMm: z.number().min(0).max(5000).optional().nullable(),
+  lamGaugeGsm: z.number().min(0).max(500).optional().nullable(),
+  lamColour: z.string().max(60).trim().optional().or(z.literal('')).nullable(),
+  unlamFabricItemId: z.string().uuid().optional().nullable(),
+  paperItemId: z.string().uuid().optional().nullable(),
+  fabWidthInch: z.number().min(0).max(200).default(0),
+  fabHeightInch: z.number().min(0).max(200).default(0),
+  fabDenier: z.number().min(0).max(5000).default(0),
+  fabMesh: z.number().min(0).max(100).default(10),
+  fabColor: z.string().max(60).trim().optional().or(z.literal('')).nullable(),
+  fabSpecNote: z.string().max(160).trim().optional().or(z.literal('')).nullable(),
+  nivadSpec: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  threadColor: z.string().max(60).trim().optional().or(z.literal('')).nullable(),
+  pattaColor: z.string().max(60).trim().optional().or(z.literal('')).nullable(),
+  linerSize: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  linerWeightGms: z.number().min(0).max(5000).default(0),
+  cylinderSpec: z.string().max(140).trim().optional().or(z.literal('')).nullable(),
+  cylinderCount: z.number().int().min(0).max(20).default(0),
+  cylinderStatus: z.enum(['READY', 'PENDING', 'NEW_ENGRAVING', 'CORRECTION']).default('PENDING'),
+  centreSeal: z.boolean().default(false),
+  centreSealSpec: z.string().max(100).trim().optional().or(z.literal('')).nullable(),
+  pinchBottom: z.boolean().default(false),
+  pinchBottomSpec: z.string().max(100).trim().optional().or(z.literal('')).nullable(),
+  gussetSpec: z.string().max(100).trim().optional().or(z.literal('')).nullable(),
+  stitchingTop: z.string().max(100).trim().optional().or(z.literal('')).nullable(),
+  stitchingBottom: z.string().max(100).trim().optional().or(z.literal('')).nullable(),
+  freightCost: z.number().min(0).max(100000).optional().nullable(),
+  overheadCost: z.number().min(0).max(100000).optional().nullable(),
+  discountPct: z.number().min(0).max(100).optional().nullable(),
+  costMethod: boppCostMethodSchema.optional().nullable(),
+  poTolerancePct: z.number().min(0).max(100).default(10),
+  poRefBatch: z.string().max(120).trim().optional().or(z.literal('')).nullable(),
+  wipPntKg: z.number().min(0).optional(),
+  wipMetPetKg: z.number().min(0).optional(),
+  wipLamMtr: z.number().min(0).optional(),
+  wipCsPcs: z.number().int().min(0).optional(),
+  wipPbPcs: z.number().int().min(0).optional(),
+});
+
 export const createItemSchema = z.object({
   categoryCode: z.string().min(2),
   skuCode: z.string().min(2).max(80).trim().toUpperCase().optional(),
@@ -168,6 +235,7 @@ export const createItemSchema = z.object({
       rolls: z.array(rollSplitEntrySchema).max(200).optional(),
     })
     .optional(),
+  boppBagSpec: boppBagSpecPayloadSchema.optional().nullable(),
 });
 
 export const updateItemSchema = createItemSchema.partial().omit({ categoryCode: true });
@@ -315,6 +383,8 @@ export const balanceReturnEntrySchema = z
 export const productionJobTypeSchema = z.enum([
   'EXTRUSION_TAPES',
   'LOOM_FABRIC',
+  'ROTO_PRINTING',
+  'METAL_LAMINATION',
   'LAMINATION',
   'FILM_LAMINATION',
   'PAPER_LAMINATION',
@@ -557,6 +627,7 @@ export const createDispatchChallanSchema = z.object({
   challanNumber: z.string().max(40).trim().toUpperCase().optional().or(z.literal('')),
   dispatchDate: z.string().optional(),
   customerId: z.string().uuid('Customer party required'),
+  customerOrderId: z.string().uuid().optional().nullable(),
   transporterName: z.string().max(120).trim().optional().or(z.literal('')),
   vehicleNo: z.string().max(32).trim().toUpperCase().optional().or(z.literal('')),
   lrNo: z.string().max(60).trim().optional().or(z.literal('')),
@@ -579,6 +650,69 @@ export const createDispatchChallanSchema = z.object({
 export const updateLinerBufferSchema = z.object({
   orderBufferKg: z.number().min(0),
   notes: z.string().max(250).trim().optional().or(z.literal('')),
+});
+
+// ---- MODULE 9: WIP, FG BOM & MATERIAL REQUIREMENT PLANNING ----
+
+export const upsertBagBomSchema = boppBagSpecPayloadSchema.extend({
+  itemId: z.string().uuid(),
+});
+
+export const updateBagWipOverrideSchema = z.object({
+  clearOverride: z.boolean().default(false),
+  manualOrderPcs: z.number().int().min(0).optional().nullable(),
+  extraBufferPcs: z.number().int().min(0).default(0),
+  overrideReason: z.string().max(250).trim().optional().or(z.literal('')).nullable(),
+});
+
+export const updateBagWipStagesSchema = z.object({
+  wipPntKg: z.number().min(0).optional(),
+  wipMetPetKg: z.number().min(0).optional(),
+  wipLamMtr: z.number().min(0).optional(),
+  wipCsPcs: z.number().int().min(0).optional(),
+  wipPbPcs: z.number().int().min(0).optional(),
+  readyFgPcs: z.number().int().min(0).optional(),
+  remarks: z.string().max(250).trim().optional().or(z.literal('')),
+});
+
+export const updateFabricPlanSchema = z.object({
+  clearOverride: z.boolean().default(false),
+  manualReqMtr: z.number().min(0).optional().nullable(),
+  extraBufferMtr: z.number().min(0).default(0),
+  overrideReason: z.string().max(250).trim().optional().or(z.literal('')).nullable(),
+  runLooms: z.number().int().min(0).max(500).optional(),
+  loomCapacityMtrPerDay: z.number().int().min(100).max(50000).optional(),
+  planningMode: z.enum(['PROGRAMMED', 'MANUAL']).optional(),
+  personName: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  remark: z.string().max(200).trim().optional().or(z.literal('')).nullable(),
+  pctGranule: z.number().min(0).max(200).optional(),
+  pctMod: z.number().min(0).max(100).optional(),
+  pctAh: z.number().min(0).max(100).optional(),
+  pctBp: z.number().min(0).max(100).optional(),
+  pctTpt: z.number().min(0).max(100).optional(),
+  pctElasto: z.number().min(0).max(100).optional(),
+});
+
+export const upsertBoppScheduleSchema = z.object({
+  orderDate: z.string().optional().nullable(),
+  bagItemId: z.string().uuid().optional().nullable(),
+  jobName: z.string().min(1).max(200).trim(),
+  marketingRemark: z.string().max(200).trim().optional().or(z.literal('')).nullable(),
+  filmSizeMm: z.number().positive().max(5000),
+  circumMm: z.number().positive().max(5000),
+  filmSpec: z.string().min(1).max(60).trim().default('15 MATT'),
+  numBags: z.number().int().positive(),
+  extraThanOrder: z.number().int().min(0).default(0),
+  bufferPercent: z.number().min(0).max(50).default(5),
+  cylReady: z.boolean().default(true),
+  pressureOk: z.boolean().default(true),
+  inkType: z.string().max(40).trim().default('EXT'),
+  priority: z.number().int().min(1).max(999).default(50),
+  rotoSpeedMpm: z.number().positive().max(1000).default(115),
+  rotoShiftMtr: z.number().positive().max(200000).default(30000),
+  fabLamShiftMtr: z.number().positive().max(200000).default(60000),
+  postProcessStage: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
+  readyStatus: z.string().max(80).trim().optional().or(z.literal('')).nullable(),
 });
 
 // ---- MODULE 6: TICKETING & WORKFLOW NOTIFICATIONS ----

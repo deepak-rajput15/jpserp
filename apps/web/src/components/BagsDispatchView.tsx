@@ -270,6 +270,15 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
   const [storeUnits, setStoreUnits] = useState<StoreUnitOption[]>([]);
   const [fgItems, setFgItems] = useState<FgItemOption[]>([]);
   const [parties, setParties] = useState<PartyOption[]>([]);
+  const [customerOrders, setCustomerOrders] = useState<
+    Array<{
+      id: string;
+      poNumber: string;
+      customerId: string;
+      status: string;
+      items: Array<{ itemId: string | null; totalPcs: number; dispatchedPcs: number }>;
+    }>
+  >([]);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -302,6 +311,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
 
   // Form 2: Dispatch Challan state
   const [dispCustomerId, setDispCustomerId] = useState('');
+  const [dispCustomerOrderId, setDispCustomerOrderId] = useState('');
   const [dispDate, setDispDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [dispChallanNo, setDispChallanNo] = useState('');
   const [dispTransporter, setDispTransporter] = useState('');
@@ -317,7 +327,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
   async function loadAll() {
     setLoading(true);
     try {
-      const [sumRes, runsRes, challanRes, linerRes, unitsRes, itemsRes, partiesRes, profileRes] = await Promise.all([
+      const [sumRes, runsRes, challanRes, linerRes, unitsRes, itemsRes, partiesRes, profileRes, ordersRes] = await Promise.all([
         apiFetch<{ summary: DispatchSummary; fgBagUnits: FgBagUnitRow[] }>('/api/v1/dispatch/summary'),
         apiFetch<{ runs: BagConversionRunRow[] }>('/api/v1/dispatch/runs?limit=500'),
         apiFetch<{ challans: DispatchChallanRow[] }>('/api/v1/dispatch/challans?limit=500'),
@@ -326,6 +336,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
         apiFetch<{ items: FgItemOption[] }>('/api/v1/items?group=FG&limit=500'),
         apiFetch<{ parties: PartyOption[] }>('/api/v1/parties'),
         apiFetch<{ companyProfile: CompanyProfile | null }>('/api/v1/company-profile'),
+        apiFetch<{ orders: Array<{ id: string; poNumber: string; customerId: string; status: string; items: Array<{ itemId: string | null; totalPcs: number; dispatchedPcs: number }> }> }>('/api/v1/customer-orders').catch(() => ({ orders: [] })),
       ]);
 
       setSummary(sumRes.summary);
@@ -337,6 +348,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
       setFgItems(itemsRes.items);
       setParties(partiesRes.parties);
       setCompanyProfile(profileRes.companyProfile);
+      setCustomerOrders(ordersRes.orders || []);
 
       const editSeed: Record<string, { bufferKg: string; notes: string }> = {};
       for (const l of linerRes.liners) {
@@ -386,6 +398,25 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
   const selectedCustomer = useMemo(
     () => parties.find((p) => p.id === dispCustomerId) ?? null,
     [parties, dispCustomerId]
+  );
+
+  const customerOrderOptions = useMemo(
+    () =>
+      customerOrders
+        .filter(
+          (o) =>
+            (!dispCustomerId || o.customerId === dispCustomerId) &&
+            ['CONFIRMED', 'IN_PRODUCTION', 'PARTIAL_DISPATCHED'].includes(o.status)
+        )
+        .map((o) => {
+          const openPcs = o.items.reduce((s, it) => s + Math.max(0, (it.totalPcs || 0) - (it.dispatchedPcs || 0)), 0);
+          return {
+            value: o.id,
+            label: `${o.poNumber} (${o.status})`,
+            sublabel: `Open Balance: ${openPcs.toLocaleString('en-IN')} PCS`,
+          };
+        }),
+    [customerOrders, dispCustomerId]
   );
 
   // Input rolls suitable for cutting / stitching / packing (Fabric, Liner, Paper, Film, Thread, Nivad, Bags)
@@ -549,6 +580,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
 
   function resetDispatchForm() {
     setDispCustomerId('');
+    setDispCustomerOrderId('');
     setDispChallanNo('');
     setDispTransporter('');
     setDispVehicleNo('');
@@ -670,6 +702,7 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
           challanNumber: dispChallanNo.trim().toUpperCase(),
           dispatchDate: dispDate,
           customerId: dispCustomerId,
+          ...(dispCustomerOrderId ? { customerOrderId: dispCustomerOrderId } : {}),
           transporterName: dispTransporter.trim(),
           vehicleNo: dispVehicleNo.trim().toUpperCase(),
           lrNo: dispLrNo.trim(),
@@ -1528,7 +1561,10 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                     <ErpSearchSelect
                       options={customerOptions}
                       value={dispCustomerId}
-                      onChange={setDispCustomerId}
+                      onChange={(val) => {
+                        setDispCustomerId(val);
+                        setDispCustomerOrderId('');
+                      }}
                       placeholder="Search customer name, code or GSTIN..."
                       required
                     />
@@ -1538,6 +1574,20 @@ export function BagsDispatchView({ user }: { user: SessionUser }) {
                   <ErpInput type="date" value={dispDate} onChange={(e) => setDispDate(e.target.value)} required />
                 </ErpField>
               </div>
+
+              {customerOrderOptions.length > 0 && (
+                <ErpField
+                  label="Link Customer PO (Optional — auto-reduces NEW WIP Order Bal)"
+                  hint="Deducts dispatched PCS from matching Customer PO items"
+                >
+                  <ErpSearchSelect
+                    options={customerOrderOptions}
+                    value={dispCustomerOrderId}
+                    onChange={setDispCustomerOrderId}
+                    placeholder="Optional: Select Customer PO to auto-deduct order balance..."
+                  />
+                </ErpField>
+              )}
 
               {selectedCustomer && (
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">

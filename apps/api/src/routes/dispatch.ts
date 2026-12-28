@@ -398,6 +398,22 @@ export async function dispatchRoutes(app: FastifyInstance) {
         return reply.status(404).send({ error: 'Customer party not found' });
       }
 
+      if (d.customerOrderId) {
+        const linkedOrder = await prisma.customerOrder.findUnique({
+          where: { id: d.customerOrderId },
+          select: { id: true, customerId: true, status: true },
+        });
+        if (!linkedOrder) {
+          return reply.status(404).send({ error: 'Linked Customer Order not found' });
+        }
+        if (linkedOrder.customerId !== customer.id) {
+          return reply.status(400).send({ error: 'Linked Customer Order belongs to a different customer' });
+        }
+        if (linkedOrder.status === 'CANCELLED') {
+          return reply.status(400).send({ error: 'Cannot dispatch against a cancelled Customer Order' });
+        }
+      }
+
       const dispatchDate = d.dispatchDate ? new Date(d.dispatchDate) : new Date();
       const tag = dispatchDate.toISOString().slice(2, 7).replace('-', '');
       const challanNumber =
@@ -504,6 +520,7 @@ export async function dispatchRoutes(app: FastifyInstance) {
             challanNumber,
             dispatchDate,
             customerId: customer.id,
+            customerOrderId: d.customerOrderId || null,
             customerName: customer.name,
             customerGstin: customer.gstin,
             customerAddress: customerAddress || null,
@@ -521,12 +538,75 @@ export async function dispatchRoutes(app: FastifyInstance) {
           },
           include: {
             customer: true,
+            customerOrder: { select: { id: true, poNumber: true, status: true } },
             dispatchedBy: { select: { empCode: true, name: true } },
             items: {
               include: { item: true, stockUnit: true },
             },
           },
         });
+
+        // Sync CustomerOrderItem dispatchedPcs & CustomerOrder status when linked
+        if (d.customerOrderId) {
+          const order = await tx.customerOrder.findUnique({
+            where: { id: d.customerOrderId },
+            include: { items: { orderBy: { sNo: 'asc' } } },
+          });
+          if (order) {
+            const nextDispatched = new Map<string, number>();
+            for (const oi of order.items) {
+              nextDispatched.set(oi.id, oi.dispatchedPcs);
+            }
+
+            for (const line of lineCreates) {
+              const matching = order.items.filter((oi) => oi.itemId === line.itemId);
+              if (matching.length === 0) continue;
+              let remainingToAllocate = line.qtyPcs;
+              for (const oi of matching) {
+                if (remainingToAllocate <= 0) break;
+                const current = nextDispatched.get(oi.id) ?? 0;
+                const openNeed = Math.max(0, oi.totalPcs - current);
+                if (openNeed > 0) {
+                  const take = Math.min(openNeed, remainingToAllocate);
+                  nextDispatched.set(oi.id, current + take);
+                  remainingToAllocate -= take;
+                }
+              }
+              if (remainingToAllocate > 0) {
+                const lastOi = matching[matching.length - 1];
+                nextDispatched.set(lastOi.id, (nextDispatched.get(lastOi.id) ?? 0) + remainingToAllocate);
+              }
+            }
+
+            for (const oi of order.items) {
+              const updatedVal = nextDispatched.get(oi.id) ?? oi.dispatchedPcs;
+              if (updatedVal !== oi.dispatchedPcs) {
+                await tx.customerOrderItem.update({
+                  where: { id: oi.id },
+                  data: { dispatchedPcs: updatedVal },
+                });
+              }
+            }
+
+            const hasItems = order.items.length > 0;
+            const anyDispatched = order.items.some((oi) => (nextDispatched.get(oi.id) ?? 0) > 0);
+            const allCompleted =
+              hasItems && order.items.every((oi) => (nextDispatched.get(oi.id) ?? 0) >= oi.totalPcs);
+
+            const nextStatus = allCompleted
+              ? 'COMPLETED'
+              : anyDispatched && order.status !== 'COMPLETED'
+                ? 'PARTIAL_DISPATCHED'
+                : order.status;
+
+            if (nextStatus !== order.status) {
+              await tx.customerOrder.update({
+                where: { id: order.id },
+                data: { status: nextStatus },
+              });
+            }
+          }
+        }
 
         return { challan };
       });
