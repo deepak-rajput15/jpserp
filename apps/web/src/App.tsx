@@ -20,6 +20,7 @@ import {
   BarChart3,
   Sparkles,
   Layers,
+  Mic,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken, type SessionUser } from './lib/api';
 import { LoginView } from './components/LoginView';
@@ -39,6 +40,7 @@ import { TicketsView } from './components/TicketsView';
 import { MyProfileView } from './components/MyProfileView';
 import { NotificationBell } from './components/NotificationBell';
 import { UserAvatar } from './components/erp/UserAvatar';
+import { FloatingAiVoiceWidget } from './components/erp/FloatingAiVoiceWidget';
 
 type ActiveTab =
   | 'dashboard'
@@ -232,6 +234,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [alertRefreshKey, setAlertRefreshKey] = useState(0);
+  const [voiceAssistantOpen, setVoiceAssistantOpen] = useState(false);
 
   useEffect(() => {
     const tok = getStoredToken();
@@ -725,6 +728,15 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setVoiceAssistantOpen((v) => !v)}
+              title="Toggle Floating AI Voice Assistant"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">AI Voice</span>
+            </button>
             <NotificationBell
               refreshTrigger={alertRefreshKey}
               onNavigateTarget={handleNotificationNavigate}
@@ -764,9 +776,15 @@ export function App() {
             )}
             {activeTab === 'dashboard' && canSeeOverview && isTabAllowed('dashboard', user) && (
               <DashboardView
+                user={user}
                 onOpenCategory={(code) => {
                   setCatShortcut(code);
                   navigateTo('masters');
+                }}
+                onOpenTab={(next) => {
+                  if (next in TAB_PATHS) {
+                    navigateTo(next as ActiveTab);
+                  }
                 }}
               />
             )}
@@ -800,6 +818,18 @@ export function App() {
           </div>
         </main>
       </div>
+
+      <FloatingAiVoiceWidget
+        user={user}
+        open={voiceAssistantOpen}
+        onOpenChange={setVoiceAssistantOpen}
+        currentTab={activeTab}
+        onNavigateTab={(next) => {
+          if (next in TAB_PATHS) {
+            navigateTo(next as ActiveTab);
+          }
+        }}
+      />
     </div>
   );
 }

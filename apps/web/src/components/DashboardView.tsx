@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Package, Users, Layers, Scale } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, type SessionUser } from '../lib/api';
 import { DashboardCharts, type DashboardChartsData } from './DashboardCharts';
 
 interface DashboardSummary {
@@ -107,7 +107,15 @@ const MODULE_GRADIENTS = [
   },
 ] as const;
 
-export function DashboardView({ onOpenCategory }: { onOpenCategory: (code: string) => void }) {
+export function DashboardView({
+  user,
+  onOpenCategory,
+  onOpenTab,
+}: {
+  user: SessionUser;
+  onOpenCategory: (code: string) => void;
+  onOpenTab?: (tab: string) => void;
+}) {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [error, setError] = useState('');
 

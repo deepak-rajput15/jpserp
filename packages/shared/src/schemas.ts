@@ -967,5 +967,42 @@ export const createAiVendorInwardSchema = z.object({
   items: z.array(aiVendorInwardLineInputSchema).min(1, 'At least one item is required'),
 });
 
+// ---- MODULE 10: AI VOICE & ERP COPILOT ASSISTANT ----
+
+export const VOICE_ASSISTANT_VOICES = ['Aoede', 'Charon', 'Puck', 'Kore', 'Fenrir', 'Zephyr'] as const;
+export type VoiceAssistantVoice = (typeof VOICE_ASSISTANT_VOICES)[number];
+
+export const voiceAssistantSpeakSchema = z.object({
+  text: z.string().min(1, 'Text to speak required').max(1200).trim(),
+  voiceName: z.enum(VOICE_ASSISTANT_VOICES).default('Aoede'),
+});
+
+export const voiceAssistantQuerySchema = z
+  .object({
+    queryText: z.string().max(1500).trim().optional().or(z.literal('')),
+    audioBase64: z.string().max(9_000_000, 'Voice clip too large (max ~6MB)').optional().or(z.literal('')),
+    audioMimeType: z.string().max(120).trim().optional().or(z.literal('')),
+    currentTab: z.string().max(40).trim().optional().or(z.literal('')),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant']),
+          text: z.string().max(2000),
+        })
+      )
+      .max(12)
+      .optional()
+      .default([]),
+  })
+  .superRefine((d, ctx) => {
+    if (!(d.queryText && d.queryText.trim()) && !(d.audioBase64 && d.audioBase64.trim())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide a voice message or text question',
+        path: ['queryText'],
+      });
+    }
+  });
+
 
 
